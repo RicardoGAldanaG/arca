@@ -1,0 +1,765 @@
+"""Capa de persistencia SQLite y datos semilla en español para ARCA."""
+
+from __future__ import annotations
+import json
+import os
+import sqlite3
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+# UPA_DB_PATH permite usar otra base de datos (p. ej. una temporal en los tests).
+DB_PATH = Path(os.environ.get("UPA_DB_PATH") or DATA_DIR / "upa_budgets.db")
+
+# Ejemplos agregados después de la primera versión: se insertan una vez en bases existentes.
+ADDED_SEED_BUDGETS = {"bdg-interiors-01"}
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def get_conn() -> sqlite3.Connection:
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db() -> None:
+    with get_conn() as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS budgets (
+                id TEXT PRIMARY KEY,
+                code TEXT NOT NULL,
+                title TEXT NOT NULL,
+                domain TEXT NOT NULL,
+                status TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS catalog_resources (
+                id TEXT PRIMARY KEY,
+                code TEXT NOT NULL,
+                name TEXT NOT NULL,
+                category TEXT NOT NULL,
+                domain TEXT NOT NULL,
+                uom TEXT NOT NULL,
+                unit_cost REAL NOT NULL,
+                supplier TEXT DEFAULT '',
+                notes TEXT DEFAULT '',
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS seed_log (
+                id TEXT PRIMARY KEY
+            );
+
+            CREATE TABLE IF NOT EXISTS upa_templates (
+                id TEXT PRIMARY KEY,
+                code TEXT NOT NULL,
+                name TEXT NOT NULL,
+                domain TEXT NOT NULL,
+                uom TEXT NOT NULL,
+                description TEXT DEFAULT '',
+                components_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            """
+        )
+    seed_if_empty()
+
+
+def _seed_catalog() -> List[Dict[str, Any]]:
+    return [
+        # Materiales de construcción
+        {"id": "res-mat-cement", "code": "MAT-001", "name": "Cemento Portland Tipo I (bulto 50 kg)", "category": "material", "domain": "construction", "uom": "bulto", "unit_cost": 9.80, "supplier": "BuildCore Suministros", "notes": "Bulto de 50 kg"},
+        {"id": "res-mat-sand", "code": "MAT-002", "name": "Arena de Río Lavada", "category": "material", "domain": "construction", "uom": "m3", "unit_cost": 34.00, "supplier": "Agregados del Norte", "notes": "Agregado fino limpio"},
+        {"id": "res-mat-gravel", "code": "MAT-003", "name": "Grava Triturada 3/4\"", "category": "material", "domain": "construction", "uom": "m3", "unit_cost": 38.50, "supplier": "Agregados del Norte", "notes": "Piedra triturada 3/4\""},
+        {"id": "res-mat-rebar", "code": "MAT-004", "name": "Varilla Corrugada de Acero #4 (1/2\")", "category": "material", "domain": "construction", "uom": "kg", "unit_cost": 1.35, "supplier": "MetroAcero", "notes": "Grado 60"},
+        {"id": "res-mat-drywall", "code": "MAT-005", "name": "Panel de Yeso 1/2\" (1.22x2.44m)", "category": "material", "domain": "construction", "uom": "hoja", "unit_cost": 13.50, "supplier": "BuildCore Suministros", "notes": "Placa estándar interior"},
+        {"id": "res-mat-stud", "code": "MAT-006", "name": "Poste Metálico Galvanizado 3-5/8\" (3m)", "category": "material", "domain": "construction", "uom": "pza", "unit_cost": 6.40, "supplier": "MetroAcero", "notes": "Calibre 20"},
+        {"id": "res-mat-tile", "code": "MAT-007", "name": "Piso Porcelánico 60x60cm", "category": "material", "domain": "construction", "uom": "m2", "unit_cost": 22.00, "supplier": "Cerámica Pro", "notes": "Tráfico comercial mate"},
+        {"id": "res-mat-mortar", "code": "MAT-008", "name": "Adhesivo Pega-Porcelanato (20 kg)", "category": "material", "domain": "construction", "uom": "bulto", "unit_cost": 14.20, "supplier": "Cerámica Pro", "notes": "Mortero adhesivo flexible"},
+        # Materiales de manufactura
+        {"id": "res-mat-steel-sheet", "code": "MFG-M01", "name": "Lámina de Acero Rolado en Frío Cal. 14", "category": "material", "domain": "manufacturing", "uom": "kg", "unit_cost": 2.15, "supplier": "Apex Metales", "notes": "ASTM A1008"},
+        {"id": "res-mat-tube", "code": "MFG-M02", "name": "Perfil Tubular Cuadrado 40x40x2mm", "category": "material", "domain": "manufacturing", "uom": "m", "unit_cost": 7.80, "supplier": "Apex Metales", "notes": "Tubo estructural"},
+        {"id": "res-mat-powder", "code": "MFG-M03", "name": "Pintura Electrostática en Polvo (Negro Mate)", "category": "material", "domain": "manufacturing", "uom": "kg", "unit_cost": 18.50, "supplier": "AcabadosTech", "notes": "Poliéster TGIC"},
+        {"id": "res-mat-fasteners", "code": "MFG-M04", "name": "Kit de Tornillería Inoxidable M8", "category": "material", "domain": "manufacturing", "uom": "juego", "unit_cost": 4.25, "supplier": "FijaTodo", "notes": "Pernos, rondanas y tuercas"},
+        {"id": "res-mat-laminate", "code": "MFG-M05", "name": "Cubierta Compacta HPL 18mm", "category": "material", "domain": "manufacturing", "uom": "m2", "unit_cost": 54.00, "supplier": "SuperficiesLab", "notes": "Núcleo fenólico alta densidad"},
+        # Mano de obra
+        {"id": "res-lab-mason", "code": "MO-001", "name": "Oficial Albañil / Acabados", "category": "labor", "domain": "construction", "uom": "hr", "unit_cost": 24.00, "supplier": "Cuadrilla Interna", "notes": "Salario real integrado"},
+        {"id": "res-lab-helper", "code": "MO-002", "name": "Ayudante General de Obra", "category": "labor", "domain": "construction", "uom": "hr", "unit_cost": 14.50, "supplier": "Cuadrilla Interna", "notes": "Salario real integrado"},
+        {"id": "res-lab-installer", "code": "MO-003", "name": "Especialista en Tablaroca y Acabados", "category": "labor", "domain": "construction", "uom": "hr", "unit_cost": 26.00, "supplier": "Cuadrilla Interna", "notes": "Salario real integrado"},
+        {"id": "res-lab-welder", "code": "MO-M01", "name": "Soldador Certificado MIG/TIG", "category": "labor", "domain": "manufacturing", "uom": "hr", "unit_cost": 28.50, "supplier": "Planta de Producción", "notes": "Incluye prestaciones"},
+        {"id": "res-lab-assembler", "code": "MO-M02", "name": "Técnico de Ensamble Mecánico", "category": "labor", "domain": "manufacturing", "uom": "hr", "unit_cost": 21.00, "supplier": "Planta de Producción", "notes": "Incluye prestaciones"},
+        {"id": "res-lab-engineer", "code": "MO-S01", "name": "Arquitecto Senior de Soluciones", "category": "labor", "domain": "services", "uom": "hr", "unit_cost": 95.00, "supplier": "Equipo Consultor", "notes": "Costo interno cargado"},
+        {"id": "res-lab-devops", "code": "MO-S02", "name": "Ingeniero Cloud & DevOps", "category": "labor", "domain": "services", "uom": "hr", "unit_cost": 72.00, "supplier": "Equipo de Entrega", "notes": "Costo interno cargado"},
+        # Maquinaria y Equipos
+        {"id": "res-eq-mixer", "code": "EQP-001", "name": "Revolvedora de Concreto 1 Saco y Vibrador", "category": "equipment", "domain": "construction", "uom": "hr", "unit_cost": 16.00, "supplier": "Flota de Obra", "notes": "Combustible + depreciación"},
+        {"id": "res-eq-scaffold", "code": "EQP-002", "name": "Andamio Rodante y Nivel Láser", "category": "equipment", "domain": "construction", "uom": "hr", "unit_cost": 5.50, "supplier": "Flota de Obra", "notes": "Tarifa horaria de equipo"},
+        {"id": "res-eq-laser", "code": "EQP-M01", "name": "Cortadora Láser de Fibra (4 kW)", "category": "equipment", "domain": "manufacturing", "uom": "hr", "unit_cost": 65.00, "supplier": "Centro de Maquinado", "notes": "Costo hora-máquina"},
+        {"id": "res-eq-booth", "code": "EQP-M02", "name": "Horno de Curado y Cabina de Pintura", "category": "equipment", "domain": "manufacturing", "uom": "hr", "unit_cost": 32.00, "supplier": "Centro de Maquinado", "notes": "Energía + amortización"},
+        # Subcontratos / Otros Directos
+        {"id": "res-sub-haul", "code": "SUB-001", "name": "Acarreo y Retiro de Escombro en Camión", "category": "subcontract", "domain": "construction", "uom": "viaje", "unit_cost": 185.00, "supplier": "Logística Limpia", "notes": "Camión volteo 12 m3"},
+        {"id": "res-sub-cloud", "code": "SUB-S01", "name": "Entorno Cloud de Pruebas y Auditoría de Seguridad", "category": "subcontract", "domain": "services", "uom": "unidad", "unit_cost": 450.00, "supplier": "Socio SecurOps", "notes": "Prueba de penetración externa"},
+    ]
+
+
+def _seed_templates() -> List[Dict[str, Any]]:
+    return [
+        {
+            "id": "tpl-slab-concrete",
+            "code": "PLT-CON-01",
+            "name": "Losa de Concreto Armado (f'c=210 kg/cm2, e=12cm)",
+            "domain": "construction",
+            "uom": "m2",
+            "description": "Losa de 12 cm reforzada con varilla #4, incluye concreto hecho en obra, vaciado y vibrado.",
+            "components": [
+                {"id": "c1", "category": "material", "catalogItemId": "res-mat-cement", "code": "MAT-001", "name": "Cemento Portland Tipo I (bulto 50 kg)", "uom": "bulto", "quantity": 0.84, "wastePct": 3, "unitCost": 9.80},
+                {"id": "c2", "category": "material", "catalogItemId": "res-mat-sand", "code": "MAT-002", "name": "Arena de Río Lavada", "uom": "m3", "quantity": 0.065, "wastePct": 5, "unitCost": 34.00},
+                {"id": "c3", "category": "material", "catalogItemId": "res-mat-gravel", "code": "MAT-003", "name": "Grava Triturada 3/4\"", "uom": "m3", "quantity": 0.085, "wastePct": 5, "unitCost": 38.50},
+                {"id": "c4", "category": "material", "catalogItemId": "res-mat-rebar", "code": "MAT-004", "name": "Varilla Corrugada de Acero #4 (1/2\")", "uom": "kg", "quantity": 6.2, "wastePct": 4, "unitCost": 1.35},
+                {"id": "c5", "category": "labor", "catalogItemId": "res-lab-mason", "code": "MO-001", "name": "Oficial Albañil / Acabados", "uom": "hr", "quantity": 0.35, "wastePct": 0, "unitCost": 24.00},
+                {"id": "c6", "category": "labor", "catalogItemId": "res-lab-helper", "code": "MO-002", "name": "Ayudante General de Obra", "uom": "hr", "quantity": 0.65, "wastePct": 0, "unitCost": 14.50},
+                {"id": "c7", "category": "equipment", "catalogItemId": "res-eq-mixer", "code": "EQP-001", "name": "Revolvedora de Concreto 1 Saco y Vibrador", "uom": "hr", "quantity": 0.18, "wastePct": 0, "unitCost": 16.00},
+            ],
+        },
+        {
+            "id": "tpl-drywall",
+            "code": "PLT-CON-02",
+            "name": "Muro Divisorio de Tablaroca Doble Cara",
+            "domain": "construction",
+            "uom": "m2",
+            "description": "Bastidor metálico galvanizado con placa de yeso 1/2\" en ambas caras, encintado y resanado.",
+            "components": [
+                {"id": "c1", "category": "material", "catalogItemId": "res-mat-drywall", "code": "MAT-005", "name": "Panel de Yeso 1/2\" (1.22x2.44m)", "uom": "hoja", "quantity": 0.67, "wastePct": 8, "unitCost": 13.50},
+                {"id": "c2", "category": "material", "catalogItemId": "res-mat-stud", "code": "MAT-006", "name": "Poste Metálico Galvanizado 3-5/8\" (3m)", "uom": "pza", "quantity": 0.85, "wastePct": 5, "unitCost": 6.40},
+                {"id": "c3", "category": "labor", "catalogItemId": "res-lab-installer", "code": "MO-003", "name": "Especialista en Tablaroca y Acabados", "uom": "hr", "quantity": 0.55, "wastePct": 0, "unitCost": 26.00},
+                {"id": "c4", "category": "labor", "catalogItemId": "res-lab-helper", "code": "MO-002", "name": "Ayudante General de Obra", "uom": "hr", "quantity": 0.30, "wastePct": 0, "unitCost": 14.50},
+                {"id": "c5", "category": "equipment", "catalogItemId": "res-eq-scaffold", "code": "EQP-002", "name": "Andamio Rodante y Nivel Láser", "uom": "hr", "quantity": 0.30, "wastePct": 0, "unitCost": 5.50},
+            ],
+        },
+        {
+            "id": "tpl-tile-floor",
+            "code": "PLT-CON-03",
+            "name": "Suministro y Colocación de Piso Porcelánico 60x60cm",
+            "domain": "construction",
+            "uom": "m2",
+            "description": "Instalación de loseta porcelánica comercial asentada con adhesivo polimérico.",
+            "components": [
+                {"id": "c1", "category": "material", "catalogItemId": "res-mat-tile", "code": "MAT-007", "name": "Piso Porcelánico 60x60cm", "uom": "m2", "quantity": 1.0, "wastePct": 7, "unitCost": 22.00},
+                {"id": "c2", "category": "material", "catalogItemId": "res-mat-mortar", "code": "MAT-008", "name": "Adhesivo Pega-Porcelanato (20 kg)", "uom": "bulto", "quantity": 0.25, "wastePct": 5, "unitCost": 14.20},
+                {"id": "c3", "category": "labor", "catalogItemId": "res-lab-mason", "code": "MO-001", "name": "Oficial Albañil / Acabados", "uom": "hr", "quantity": 0.60, "wastePct": 0, "unitCost": 24.00},
+                {"id": "c4", "category": "labor", "catalogItemId": "res-lab-helper", "code": "MO-002", "name": "Ayudante General de Obra", "uom": "hr", "quantity": 0.40, "wastePct": 0, "unitCost": 14.50},
+            ],
+        },
+        {
+            "id": "tpl-mfg-workstation",
+            "code": "PLT-MFG-01",
+            "name": "Estación de Trabajo Modular en Acero Soldado",
+            "domain": "manufacturing",
+            "uom": "unidad",
+            "description": "Soportes en corte láser, estructura tubular soldada, pintura electrostática y cubierta HPL.",
+            "components": [
+                {"id": "c1", "category": "material", "catalogItemId": "res-mat-tube", "code": "MFG-M02", "name": "Perfil Tubular Cuadrado 40x40x2mm", "uom": "m", "quantity": 8.4, "wastePct": 6, "unitCost": 7.80},
+                {"id": "c2", "category": "material", "catalogItemId": "res-mat-steel-sheet", "code": "MFG-M01", "name": "Lámina de Acero Rolado en Frío Cal. 14", "uom": "kg", "quantity": 6.5, "wastePct": 8, "unitCost": 2.15},
+                {"id": "c3", "category": "material", "catalogItemId": "res-mat-powder", "code": "MFG-M03", "name": "Pintura Electrostática en Polvo (Negro Mate)", "uom": "kg", "quantity": 0.45, "wastePct": 12, "unitCost": 18.50},
+                {"id": "c4", "category": "material", "catalogItemId": "res-mat-laminate", "code": "MFG-M05", "name": "Cubierta Compacta HPL 18mm", "uom": "m2", "quantity": 1.28, "wastePct": 5, "unitCost": 54.00},
+                {"id": "c5", "category": "material", "catalogItemId": "res-mat-fasteners", "code": "MFG-M04", "name": "Kit de Tornillería Inoxidable M8", "uom": "juego", "quantity": 1.0, "wastePct": 2, "unitCost": 4.25},
+                {"id": "c6", "category": "labor", "catalogItemId": "res-lab-welder", "code": "MO-M01", "name": "Soldador Certificado MIG/TIG", "uom": "hr", "quantity": 1.8, "wastePct": 0, "unitCost": 28.50},
+                {"id": "c7", "category": "labor", "catalogItemId": "res-lab-assembler", "code": "MO-M02", "name": "Técnico de Ensamble Mecánico", "uom": "hr", "quantity": 1.2, "wastePct": 0, "unitCost": 21.00},
+                {"id": "c8", "category": "equipment", "catalogItemId": "res-eq-laser", "code": "EQP-M01", "name": "Cortadora Láser de Fibra (4 kW)", "uom": "hr", "quantity": 0.35, "wastePct": 0, "unitCost": 65.00},
+                {"id": "c9", "category": "equipment", "catalogItemId": "res-eq-booth", "code": "EQP-M02", "name": "Horno de Curado y Cabina de Pintura", "uom": "hr", "quantity": 0.40, "wastePct": 0, "unitCost": 32.00},
+            ],
+        },
+        {
+            "id": "tpl-srv-sprint",
+            "code": "PLT-SRV-01",
+            "name": "Paquete de Migración de Carga Cloud (Por Servicio)",
+            "domain": "services",
+            "uom": "servicio",
+            "description": "Migración integral de un servicio incluyendo arquitectura, IaC y auditoría de seguridad.",
+            "components": [
+                {"id": "c1", "category": "labor", "catalogItemId": "res-lab-engineer", "code": "MO-S01", "name": "Arquitecto Senior de Soluciones", "uom": "hr", "quantity": 8.0, "wastePct": 0, "unitCost": 95.00},
+                {"id": "c2", "category": "labor", "catalogItemId": "res-lab-devops", "code": "MO-S02", "name": "Ingeniero Cloud & DevOps", "uom": "hr", "quantity": 18.0, "wastePct": 10, "unitCost": 72.00},
+                {"id": "c3", "category": "subcontract", "catalogItemId": "res-sub-cloud", "code": "SUB-S01", "name": "Entorno Cloud de Pruebas y Auditoría de Seguridad", "uom": "unidad", "quantity": 1.0, "wastePct": 0, "unitCost": 450.00},
+            ],
+        },
+    ]
+
+
+def _seed_budgets() -> List[Dict[str, Any]]:
+    templates = {t["id"]: t for t in _seed_templates()}
+    return [
+        {
+            "id": "bdg-construction-01",
+            "code": "COT-2026-014",
+            "title": "Adecuación de Oficinas Corporativas Zona Norte (Fase 1)",
+            "domain": "construction",
+            "status": "sent",
+            "clientName": "Elena Vance",
+            "clientCompany": "Inmobiliaria Comercial Vance S.A.",
+            "clientEmail": "evance@vancepropiedades.ejemplo",
+            "clientAddress": "Av. Reforma 420, Piso 3",
+            "currency": "USD",
+            "issueDate": "2026-12-10",
+            "validUntil": "2027-01-10",
+            "pricingMode": "markup",
+            "overheadPct": 14.0,
+            "contingencyPct": 3.0,
+            "profitPct": 18.0,
+            "discountType": "percent",
+            "discountValue": 2.0,
+            "taxName": "IVA",
+            "taxRate": 16.0,
+            "taxIncluded": False,
+            "notes": "Incluye suministro completo de materiales, mano de obra certificada, equipo y limpieza de obra.",
+            "terms": "40% de anticipo al aprobar, 40% en avance de obra gris y 20% contra entrega final. Vigencia de 30 días.",
+            "sections": [
+                {
+                    "id": "sec-c1",
+                    "title": "01. Preliminares y Retiro de Escombro",
+                    "items": [
+                        {
+                            "id": "item-c1",
+                            "code": "APU-0101",
+                            "name": "Demolición Interior Selectiva y Retiro de Escombro",
+                            "description": "Desmantelamiento de muros divisorios no estructurales y acarreo fuera de obra.",
+                            "uom": "lote",
+                            "quantity": 4,
+                            "itemType": "upa",
+                            "overrideRates": False,
+                            "components": [
+                                {"id": "comp-1", "category": "labor", "catalogItemId": "res-lab-helper", "code": "MO-002", "name": "Ayudante General de Obra", "uom": "hr", "quantity": 12.0, "wastePct": 0, "unitCost": 14.50},
+                                {"id": "comp-2", "category": "subcontract", "catalogItemId": "res-sub-haul", "code": "SUB-001", "name": "Acarreo y Retiro de Escombro en Camión", "uom": "viaje", "quantity": 1.0, "wastePct": 0, "unitCost": 185.00},
+                            ],
+                        }
+                    ],
+                },
+                {
+                    "id": "sec-c2",
+                    "title": "02. Estructura y Pisos",
+                    "items": [
+                        {
+                            "id": "item-c2",
+                            "code": "APU-0201",
+                            "name": templates["tpl-slab-concrete"]["name"],
+                            "description": templates["tpl-slab-concrete"]["description"],
+                            "uom": "m2",
+                            "quantity": 145,
+                            "itemType": "upa",
+                            "overrideRates": False,
+                            "components": templates["tpl-slab-concrete"]["components"],
+                        },
+                        {
+                            "id": "item-c3",
+                            "code": "APU-0202",
+                            "name": templates["tpl-tile-floor"]["name"],
+                            "description": templates["tpl-tile-floor"]["description"],
+                            "uom": "m2",
+                            "quantity": 145,
+                            "itemType": "upa",
+                            "overrideRates": False,
+                            "components": templates["tpl-tile-floor"]["components"],
+                        },
+                    ],
+                },
+                {
+                    "id": "sec-c3",
+                    "title": "03. Muros Divisorios y Acabados",
+                    "items": [
+                        {
+                            "id": "item-c4",
+                            "code": "APU-0301",
+                            "name": templates["tpl-drywall"]["name"],
+                            "description": templates["tpl-drywall"]["description"],
+                            "uom": "m2",
+                            "quantity": 210,
+                            "itemType": "upa",
+                            "overrideRates": False,
+                            "components": templates["tpl-drywall"]["components"],
+                        }
+                    ],
+                },
+            ],
+        },
+        {
+            "id": "bdg-manufacturing-01",
+            "code": "MFG-2026-008",
+            "title": "Estaciones de Trabajo Industriales Modulares (Lote de 40 Unidades)",
+            "domain": "manufacturing",
+            "status": "approved",
+            "clientName": "Marcos Chen",
+            "clientCompany": "Kinetix Robótica Industrial",
+            "clientEmail": "mchen@kinetix.ejemplo",
+            "clientAddress": "Parque Industrial 880, Nave B",
+            "currency": "USD",
+            "issueDate": "2026-12-08",
+            "validUntil": "2027-01-15",
+            "pricingMode": "margin",
+            "overheadPct": 18.0,
+            "contingencyPct": 2.0,
+            "profitPct": 28.0,
+            "discountType": "none",
+            "discountValue": 0.0,
+            "taxName": "IVA",
+            "taxRate": 16.0,
+            "taxIncluded": False,
+            "notes": "Margen bruto objetivo del 28% sobre lote de fabricación de 40 estaciones soldadas.",
+            "terms": "50% anticipo con orden de compra, 50% a 15 días tras prueba de aceptación en planta.",
+            "sections": [
+                {
+                    "id": "sec-m1",
+                    "title": "01. Lista de Materiales (BOM) y Fabricación",
+                    "items": [
+                        {
+                            "id": "item-m1",
+                            "code": "BOM-100",
+                            "name": templates["tpl-mfg-workstation"]["name"],
+                            "description": templates["tpl-mfg-workstation"]["description"],
+                            "uom": "unidad",
+                            "quantity": 40,
+                            "itemType": "upa",
+                            "overrideRates": False,
+                            "components": templates["tpl-mfg-workstation"]["components"],
+                        },
+                        {
+                            "id": "item-m2",
+                            "code": "EMB-105",
+                            "name": "Embalaje en Tarima y Protección con Espuma",
+                            "description": "Embalaje grado exportación para estaciones terminadas.",
+                            "uom": "unidad",
+                            "quantity": 40,
+                            "itemType": "simple",
+                            "simpleUnitCost": 38.00,
+                            "overrideRates": True,
+                            "overheadPct": 10.0,
+                            "contingencyPct": 0.0,
+                            "profitPct": 22.0,
+                            "pricingMode": "margin",
+                            "components": [],
+                        },
+                    ],
+                }
+            ],
+        },
+        {
+            "id": "bdg-services-01",
+            "code": "SRV-2026-021",
+            "title": "Migración Empresarial a la Nube y Endurecimiento de Seguridad",
+            "domain": "services",
+            "status": "draft",
+            "clientName": "Sofía Morales",
+            "clientCompany": "FinBridge Pagos Digitales",
+            "clientEmail": "smorales@finbridge.ejemplo",
+            "clientAddress": "Torre Financiera 1550",
+            "currency": "USD",
+            "issueDate": "2026-12-13",
+            "validUntil": "2027-01-30",
+            "pricingMode": "markup",
+            "overheadPct": 12.0,
+            "contingencyPct": 5.0,
+            "profitPct": 25.0,
+            "discountType": "fixed",
+            "discountValue": 500.0,
+            "taxName": "IVA",
+            "taxRate": 16.0,
+            "taxIncluded": False,
+            "notes": "Incluye 6 cargas de trabajo principales más taller ejecutivo de arquitectura.",
+            "terms": "Facturación mensual por hito; pago a 10 días.",
+            "sections": [
+                {
+                    "id": "sec-s1",
+                    "title": "01. Migración de Cargas y Validación",
+                    "items": [
+                        {
+                            "id": "item-s1",
+                            "code": "SRV-01",
+                            "name": templates["tpl-srv-sprint"]["name"],
+                            "description": templates["tpl-srv-sprint"]["description"],
+                            "uom": "servicio",
+                            "quantity": 6,
+                            "itemType": "upa",
+                            "overrideRates": False,
+                            "components": templates["tpl-srv-sprint"]["components"],
+                        }
+                    ],
+                }
+            ],
+        },
+        _seed_interior_design_budget(),
+    ]
+
+
+def _seed_interior_design_budget() -> Dict[str, Any]:
+    """Cotización de diseño de interiores por m² (consultorio dental), en MXN.
+
+    Replica la hoja de referencia: precios de lista, descuento del 30 % aplicado a cada
+    precio unitario, netos redondeados al peso, IVA 16 % sobre el subtotal y anticipo del 50 %.
+    Total esperado: $22,736.00 (subtotal neto $19,600.00 + IVA $3,136.00).
+    """
+
+    def line(item_id: str, code: str, name: str, uom: str, qty: float, price: float, desc: str = "") -> Dict[str, Any]:
+        return {
+            "id": item_id, "code": code, "name": name, "description": desc, "uom": uom,
+            "quantity": qty, "itemType": "simple", "simpleUnitCost": price,
+            "overrideRates": False, "components": [],
+        }
+
+    return {
+        "id": "bdg-interiors-01",
+        "code": "DIS-2026-031",
+        "title": "Diseño de interiores: consultorio odontológico / estudio dental",
+        "domain": "services",
+        "status": "draft",
+        "clientName": "",
+        "clientCompany": "Consultorio dental (cliente de ejemplo)",
+        "clientEmail": "",
+        "clientAddress": "",
+        "currency": "MXN",
+        "issueDate": "2026-12-16",
+        "validUntil": "2027-01-15",
+        "pricingMode": "markup",
+        "overheadPct": 0.0,
+        "contingencyPct": 0.0,
+        "profitPct": 0.0,
+        "discountType": "percent",
+        "discountValue": 30.0,
+        "priceRounding": 1,
+        "taxName": "IVA",
+        "taxRate": 16.0,
+        "taxIncluded": False,
+        "surfaceM2": 110.0,
+        "advancePct": 50.0,
+        "marketMinPerM2": 540.0,
+        "marketAvgPerM2": 663.0,
+        "marketMaxPerM2": 820.0,
+        "marketProjectMin": 25000.0,
+        "marketProjectMax": 35000.0,
+        "marketSource": "Cronoshare y Habitissimo, búsqueda del 15/12/2026. Referencia de mercado no oficial.",
+        "notes": "Superficie de 110 m². Precios de lista con descuento aplicado a cada precio unitario.",
+        "terms": "50% de anticipo al inicio de los trabajos de diseño y 50% contra la entrega definitiva de especificaciones e imágenes.",
+        "sections": [
+            {
+                "id": "sec-d1",
+                "title": "01. Servicios cobrados por m²",
+                "items": [
+                    line("item-d1", "DIS-01", "Levantamiento del espacio", "m2", 110, 50),
+                    line("item-d2", "DIS-02", "Paleta de colores y selección de materiales", "m2", 110, 40),
+                    line("item-d3", "DIS-03", "Especificación de mobiliario y elementos", "m2", 110, 50),
+                ],
+            },
+            {
+                "id": "sec-d2",
+                "title": "02. Servicios por proyecto",
+                "items": [
+                    line("item-d4", "DIS-04", "Diseño conceptual y layout", "proyecto", 1, 5000),
+                    line("item-d5", "DIS-05", "Modelado 3D en SketchUp (6 vistas)", "proyecto", 1, 5000),
+                    line("item-d6", "DIS-06", "Asesoramiento y ajustes durante el proceso", "proyecto", 1, 2600),
+                ],
+            },
+        ],
+    }
+
+
+def seed_if_empty() -> None:
+    now = utc_now()
+    with get_conn() as conn:
+        count = conn.execute("SELECT COUNT(*) FROM budgets").fetchone()[0]
+        if count == 0:
+            for b in _seed_budgets():
+                conn.execute(
+                    "INSERT INTO budgets (id, code, title, domain, status, payload, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (b["id"], b["code"], b["title"], b["domain"], b["status"], json.dumps(b), now),
+                )
+                conn.execute("INSERT OR IGNORE INTO seed_log (id) VALUES (?)", (b["id"],))
+        else:
+            # Agregar ejemplos nuevos que aún no existan (no toca los presupuestos del usuario)
+            for b in _seed_budgets():
+                already = conn.execute("SELECT 1 FROM seed_log WHERE id = ?", (b["id"],)).fetchone()
+                if b["id"] in ADDED_SEED_BUDGETS and not already:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO budgets (id, code, title, domain, status, payload, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (b["id"], b["code"], b["title"], b["domain"], b["status"], json.dumps(b), now),
+                    )
+                    conn.execute("INSERT OR IGNORE INTO seed_log (id) VALUES (?)", (b["id"],))
+            # Actualizar registros semilla iniciales si siguen en su versión original en inglés
+            en_titles = {
+                "bdg-construction-01": "Northside Office Suite Build-Out (Phase 1)",
+                "bdg-manufacturing-01": "Industrial Modular Workstations (Batch of 40 Units)",
+                "bdg-services-01": "Enterprise Cloud Migration & Security Hardening",
+            }
+            for b in _seed_budgets():
+                row = conn.execute("SELECT title FROM budgets WHERE id = ?", (b["id"],)).fetchone()
+                if row and row["title"] == en_titles.get(b["id"]):
+                    conn.execute(
+                        "UPDATE budgets SET code = ?, title = ?, payload = ?, updated_at = ? WHERE id = ?",
+                        (b["code"], b["title"], json.dumps(b), now, b["id"]),
+                    )
+
+        cat_count = conn.execute("SELECT COUNT(*) FROM catalog_resources").fetchone()[0]
+        if cat_count == 0:
+            for r in _seed_catalog():
+                conn.execute(
+                    """
+                    INSERT INTO catalog_resources (id, code, name, category, domain, uom, unit_cost, supplier, notes, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (r["id"], r["code"], r["name"], r["category"], r["domain"], r["uom"], r["unit_cost"], r["supplier"], r["notes"], now),
+                )
+        else:
+            row = conn.execute("SELECT name FROM catalog_resources WHERE id = 'res-mat-cement'").fetchone()
+            if row and row["name"] == "Portland Cement Type I (50 kg bag)":
+                for r in _seed_catalog():
+                    conn.execute(
+                        """
+                        UPDATE catalog_resources
+                        SET code = ?, name = ?, uom = ?, supplier = ?, notes = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (r["code"], r["name"], r["uom"], r["supplier"], r["notes"], now, r["id"]),
+                    )
+
+        tpl_count = conn.execute("SELECT COUNT(*) FROM upa_templates").fetchone()[0]
+        if tpl_count == 0:
+            for t in _seed_templates():
+                conn.execute(
+                    """
+                    INSERT INTO upa_templates (id, code, name, domain, uom, description, components_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (t["id"], t["code"], t["name"], t["domain"], t["uom"], t["description"], json.dumps(t["components"]), now),
+                )
+        else:
+            row = conn.execute("SELECT name FROM upa_templates WHERE id = 'tpl-slab-concrete'").fetchone()
+            if row and row["name"] == "Reinforced Concrete Slab (f'c=210 kg/cm2, 12cm)":
+                for t in _seed_templates():
+                    conn.execute(
+                        """
+                        UPDATE upa_templates
+                        SET code = ?, name = ?, uom = ?, description = ?, components_json = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (t["code"], t["name"], t["uom"], t["description"], json.dumps(t["components"]), now, t["id"]),
+                    )
+
+
+def list_budgets() -> List[Dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute("SELECT payload, updated_at FROM budgets ORDER BY updated_at DESC").fetchall()
+    result = []
+    for row in rows:
+        data = json.loads(row["payload"])
+        data["updatedAt"] = row["updated_at"]
+        result.append(data)
+    return result
+
+
+def get_budget(budget_id: str) -> Optional[Dict[str, Any]]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT payload, updated_at FROM budgets WHERE id = ?", (budget_id,)).fetchone()
+    if not row:
+        return None
+    data = json.loads(row["payload"])
+    data["updatedAt"] = row["updated_at"]
+    return data
+
+
+def save_budget(budget: Dict[str, Any]) -> Dict[str, Any]:
+    now = utc_now()
+    budget_id = budget.get("id") or f"bdg-{uuid.uuid4().hex[:8]}"
+    budget["id"] = budget_id
+    budget["updatedAt"] = now
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO budgets (id, code, title, domain, status, payload, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                code=excluded.code,
+                title=excluded.title,
+                domain=excluded.domain,
+                status=excluded.status,
+                payload=excluded.payload,
+                updated_at=excluded.updated_at
+            """,
+            (
+                budget_id,
+                budget.get("code", "COT-NUEVA"),
+                budget.get("title", "Presupuesto sin título"),
+                budget.get("domain", "general"),
+                budget.get("status", "draft"),
+                json.dumps(budget),
+                now,
+            ),
+        )
+    return budget
+
+
+def delete_budget(budget_id: str) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM budgets WHERE id = ?", (budget_id,))
+        return cur.rowcount > 0
+
+
+def list_catalog() -> List[Dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM catalog_resources ORDER BY category, code, name").fetchall()
+    return [
+        {
+            "id": r["id"],
+            "code": r["code"],
+            "name": r["name"],
+            "category": r["category"],
+            "domain": r["domain"],
+            "uom": r["uom"],
+            "unitCost": r["unit_cost"],
+            "supplier": r["supplier"],
+            "notes": r["notes"],
+            "updatedAt": r["updated_at"],
+        }
+        for r in rows
+    ]
+
+
+def save_catalog_item(item: Dict[str, Any], sync_budgets: bool = False) -> Dict[str, Any]:
+    now = utc_now()
+    item_id = item.get("id") or f"res-{uuid.uuid4().hex[:8]}"
+    unit_cost = float(item.get("unitCost", 0) or 0)
+    saved = {
+        "id": item_id,
+        "code": item.get("code", ""),
+        "name": item.get("name", "Insumo sin nombre"),
+        "category": item.get("category", "material"),
+        "domain": item.get("domain", "general"),
+        "uom": item.get("uom", "unidad"),
+        "unitCost": unit_cost,
+        "supplier": item.get("supplier", ""),
+        "notes": item.get("notes", ""),
+        "updatedAt": now,
+    }
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO catalog_resources (id, code, name, category, domain, uom, unit_cost, supplier, notes, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                code=excluded.code,
+                name=excluded.name,
+                category=excluded.category,
+                domain=excluded.domain,
+                uom=excluded.uom,
+                unit_cost=excluded.unit_cost,
+                supplier=excluded.supplier,
+                notes=excluded.notes,
+                updated_at=excluded.updated_at
+            """,
+            (
+                saved["id"],
+                saved["code"],
+                saved["name"],
+                saved["category"],
+                saved["domain"],
+                saved["uom"],
+                saved["unitCost"],
+                saved["supplier"],
+                saved["notes"],
+                now,
+            ),
+        )
+        if sync_budgets:
+            rows = conn.execute("SELECT id, payload FROM budgets").fetchall()
+            for row in rows:
+                b = json.loads(row["payload"])
+                changed = False
+                for sec in b.get("sections", []):
+                    for line in sec.get("items", []):
+                        for comp in line.get("components", []):
+                            if comp.get("catalogItemId") == item_id:
+                                comp["unitCost"] = unit_cost
+                                comp["name"] = saved["name"]
+                                comp["uom"] = saved["uom"]
+                                comp["code"] = saved["code"]
+                                changed = True
+                if changed:
+                    conn.execute(
+                        "UPDATE budgets SET payload = ?, updated_at = ? WHERE id = ?",
+                        (json.dumps(b), now, row["id"]),
+                    )
+    return saved
+
+
+def delete_catalog_item(item_id: str) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM catalog_resources WHERE id = ?", (item_id,))
+        return cur.rowcount > 0
+
+
+def list_templates() -> List[Dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM upa_templates ORDER BY domain, code, name").fetchall()
+    return [
+        {
+            "id": r["id"],
+            "code": r["code"],
+            "name": r["name"],
+            "domain": r["domain"],
+            "uom": r["uom"],
+            "description": r["description"],
+            "components": json.loads(r["components_json"]),
+            "updatedAt": r["updated_at"],
+        }
+        for r in rows
+    ]
+
+
+def save_template(tpl: Dict[str, Any]) -> Dict[str, Any]:
+    now = utc_now()
+    tpl_id = tpl.get("id") or f"tpl-{uuid.uuid4().hex[:8]}"
+    saved = {
+        "id": tpl_id,
+        "code": tpl.get("code", "PLT-NUEVA"),
+        "name": tpl.get("name", "Plantilla sin título"),
+        "domain": tpl.get("domain", "general"),
+        "uom": tpl.get("uom", "unidad"),
+        "description": tpl.get("description", ""),
+        "components": tpl.get("components", []),
+        "updatedAt": now,
+    }
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO upa_templates (id, code, name, domain, uom, description, components_json, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                code=excluded.code,
+                name=excluded.name,
+                domain=excluded.domain,
+                uom=excluded.uom,
+                description=excluded.description,
+                components_json=excluded.components_json,
+                updated_at=excluded.updated_at
+            """,
+            (
+                saved["id"],
+                saved["code"],
+                saved["name"],
+                saved["domain"],
+                saved["uom"],
+                saved["description"],
+                json.dumps(saved["components"]),
+                now,
+            ),
+        )
+    return saved
+
+
+def delete_template(tpl_id: str) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM upa_templates WHERE id = ?", (tpl_id,))
+        return cur.rowcount > 0

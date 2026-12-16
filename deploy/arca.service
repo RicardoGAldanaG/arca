@@ -1,0 +1,25 @@
+# Servicio systemd de ARCA. Se instala con deploy/setup-vm.sh.
+[Unit]
+Description=ARCA - Presupuestos, APU y Cotizaciones
+After=network.target
+
+[Service]
+Type=simple
+User=arca
+Group=arca
+WorkingDirectory=/opt/arca
+# ARCA_PASSWORD, ARCA_USER, HOST, PORT y UPA_DB_PATH viven en este archivo (permisos 600).
+EnvironmentFile=/etc/arca/arca.env
+ExecStart=/usr/bin/python3 /opt/arca/server/app.py
+Restart=on-failure
+RestartSec=3
+
+# Endurecimiento: solo puede escribir en su carpeta de datos.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/arca
+
+[Install]
+WantedBy=multi-user.target

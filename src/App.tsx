@@ -1,0 +1,505 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  BookOpen,
+  FileSpreadsheet,
+  Layers,
+  Plus,
+  Ruler,
+  Search,
+  Trash2,
+} from 'lucide-react';
+import { ArcaMark, ArcaWordmark } from './components/ArcaMark';
+import { BudgetEditor } from './components/BudgetEditor';
+import { CatalogManager } from './components/CatalogManager';
+import { QuotePreview } from './components/QuotePreview';
+import { TemplatesManager } from './components/TemplatesManager';
+import { UnitConverter } from './components/UnitConverter';
+import { api } from './lib/api';
+import { computeBudget, formatMoney, uid } from './lib/pricing';
+import type {
+  Budget,
+  CatalogResource,
+  CompanyProfile,
+  DomainType,
+  LineItem,
+  UpaTemplate,
+} from './types/budget';
+
+const DEFAULT_COMPANY: CompanyProfile = {
+  name: 'ARCA Ingeniería y Costos',
+  tagline: 'Análisis de Precios Unitarios, Presupuestos y Cotizaciones',
+  address: 'Av. Comercio 100, Piso 4',
+  email: 'cotizaciones@arca.ejemplo',
+  phone: '+52 (55) 1234-8900',
+  taxId: 'RFC-UFL260101',
+};
+
+const COMPANY_KEY = 'arca_company_es';
+
+const DOMAIN_LABELS: Record<DomainType, string> = {
+  construction: 'Construcción',
+  manufacturing: 'Manufactura',
+  services: 'Servicios',
+  general: 'General',
+};
+
+type NavView = 'budgets' | 'catalog' | 'templates' | 'converter';
+
+export function App() {
+  const [view, setView] = useState<NavView>('budgets');
+  const [budgets, setBudgets] = useState<Budget[]>([]);
+  const [activeBudgetId, setActiveBudgetId] = useState<string | null>(null);
+  const [catalog, setCatalog] = useState<CatalogResource[]>([]);
+  const [templates, setTemplates] = useState<UpaTemplate[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [dirtyIds, setDirtyIds] = useState<Record<string, boolean>>({});
+  const [previewTab, setPreviewTab] = useState<'quote' | 'upa' | 'explosion' | null>(null);
+  const [toast, setToast] = useState('');
+  const [budgetQuery, setBudgetQuery] = useState('');
+
+  const [company, setCompany] = useState<CompanyProfile>(() => {
+    try {
+      // Migra el perfil guardado con el nombre anterior de la app (UnitFlow).
+      const saved = localStorage.getItem(COMPANY_KEY) ?? localStorage.getItem('unitflow_company_es');
+      if (!saved) return DEFAULT_COMPANY;
+      const parsed = { ...DEFAULT_COMPANY, ...JSON.parse(saved) } as CompanyProfile;
+      if (parsed.name === 'UnitFlow Ingeniería y Costos') parsed.name = DEFAULT_COMPANY.name;
+      if (parsed.email === 'cotizaciones@unitflow.ejemplo') parsed.email = DEFAULT_COMPANY.email;
+      return parsed;
+    } catch {
+      return DEFAULT_COMPANY;
+    }
+  });
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(''), 3000);
+  };
+
+  const loadAll = useCallback(async () => {
+    try {
+      setLoading(true);
+      setError('');
+      const [bList, catList, tplList] = await Promise.all([
+        api.listBudgets(),
+        api.listCatalog(),
+        api.listTemplates(),
+      ]);
+      setBudgets(bList);
+      setCatalog(catList);
+      setTemplates(tplList);
+      setActiveBudgetId((prev) => prev || bList[0]?.id || null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo conectar con la API del servidor.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  const activeBudget = useMemo(
+    () => budgets.find((b) => b.id === activeBudgetId) || null,
+    [budgets, activeBudgetId]
+  );
+
+  const handleUpdateCompany = (next: CompanyProfile) => {
+    setCompany(next);
+    localStorage.setItem(COMPANY_KEY, JSON.stringify(next));
+  };
+
+  const handleBudgetChange = (next: Budget) => {
+    setBudgets((prev) => prev.map((b) => (b.id === next.id ? next : b)));
+    setDirtyIds((prev) => ({ ...prev, [next.id]: true }));
+  };
+
+  const handleSaveActiveBudget = async () => {
+    if (!activeBudget) return;
+    setSaving(true);
+    try {
+      const saved = await api.saveBudget(activeBudget);
+      setBudgets((prev) => prev.map((b) => (b.id === saved.id ? saved : b)));
+      setDirtyIds((prev) => ({ ...prev, [saved.id]: false }));
+      showToast('Presupuesto y análisis APU guardados.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Error al guardar');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const createNewBudget = async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const valid = new Date(Date.now() + 30 * 86400_000).toISOString().slice(0, 10);
+    const draft: Budget = {
+      id: '',
+      code: `COT-${new Date().getFullYear()}-${String(budgets.length + 1).padStart(3, '0')}`,
+      title: 'Nuevo Presupuesto y Cotización',
+      domain: 'general',
+      status: 'draft',
+      clientName: '',
+      clientCompany: '',
+      clientEmail: '',
+      clientAddress: '',
+      currency: 'USD',
+      issueDate: today,
+      validUntil: valid,
+      pricingMode: 'markup',
+      overheadPct: 12,
+      contingencyPct: 3,
+      profitPct: 20,
+      discountType: 'none',
+      discountValue: 0,
+      taxName: 'IVA',
+      taxRate: 16,
+      taxIncluded: false,
+      notes: '',
+      terms: '50% de anticipo y 50% contra entrega. Vigencia de 30 días.',
+      sections: [
+        {
+          id: uid('sec'),
+          title: '01. Alcance General',
+          items: [],
+        },
+      ],
+    };
+    const saved = await api.saveBudget(draft);
+    setBudgets((prev) => [saved, ...prev]);
+    setActiveBudgetId(saved.id);
+    setView('budgets');
+    showToast('Nuevo presupuesto creado.');
+  };
+
+  const duplicateActiveBudget = async () => {
+    if (!activeBudget) return;
+    const copy: Budget = {
+      ...activeBudget,
+      id: '',
+      code: `${activeBudget.code}-REV`,
+      title: `${activeBudget.title} (Copia)`,
+      status: 'draft',
+      sections: activeBudget.sections.map((sec) => ({
+        ...sec,
+        id: uid('sec'),
+        items: sec.items.map((it) => ({
+          ...it,
+          id: uid('item'),
+          components: (it.components || []).map((c) => ({ ...c, id: uid('comp') })),
+        })),
+      })),
+    };
+    const saved = await api.saveBudget(copy);
+    setBudgets((prev) => [saved, ...prev]);
+    setActiveBudgetId(saved.id);
+    showToast('Presupuesto duplicado.');
+  };
+
+  const handleDeleteBudget = async (id: string) => {
+    await api.deleteBudget(id);
+    const remaining = budgets.filter((b) => b.id !== id);
+    setBudgets(remaining);
+    if (activeBudgetId === id) {
+      setActiveBudgetId(remaining[0]?.id || null);
+    }
+    showToast('Presupuesto eliminado.');
+  };
+
+  const handleSaveAsTemplate = async (item: LineItem) => {
+    const saved = await api.saveTemplate({
+      code: item.code || `PLT-${templates.length + 1}`,
+      name: item.name || 'Plantilla APU Guardada',
+      domain: activeBudget?.domain || 'general',
+      uom: item.uom || 'unidad',
+      description: item.description || '',
+      components: (item.components || []).map((c) => ({ ...c, id: uid('comp') })),
+    });
+    setTemplates((prev) => [saved, ...prev]);
+    showToast(`Plantilla "${saved.name}" guardada en Plantillas APU.`);
+  };
+
+  const handleInsertTemplate = (tpl: UpaTemplate) => {
+    if (!activeBudget) return;
+    const newItem: LineItem = {
+      id: uid('item'),
+      code: tpl.code,
+      name: tpl.name,
+      description: tpl.description,
+      uom: tpl.uom,
+      quantity: 1,
+      itemType: 'upa',
+      overrideRates: false,
+      components: tpl.components.map((c) => ({ ...c, id: uid('comp') })),
+    };
+    const sections =
+      activeBudget.sections.length > 0
+        ? activeBudget.sections.map((sec, idx) =>
+            idx === 0 ? { ...sec, items: [...sec.items, newItem] } : sec
+          )
+        : [{ id: uid('sec'), title: '01. Alcance General', items: [newItem] }];
+    handleBudgetChange({ ...activeBudget, sections });
+    setView('budgets');
+    showToast(`"${tpl.name}" insertado en ${activeBudget.code}.`);
+  };
+
+  if (previewTab && activeBudget) {
+    return (
+      <QuotePreview
+        budget={computeBudget(activeBudget)}
+        company={company}
+        onUpdateCompany={handleUpdateCompany}
+        initialTab={previewTab}
+        onClose={() => setPreviewTab(null)}
+      />
+    );
+  }
+
+  const navItems: { id: NavView; label: string; count?: number; icon: typeof FileSpreadsheet }[] = [
+    { id: 'budgets', label: 'Presupuestos', count: budgets.length, icon: FileSpreadsheet },
+    { id: 'templates', label: 'Plantillas APU', count: templates.length, icon: Layers },
+    { id: 'catalog', label: 'Catálogo de insumos', count: catalog.length, icon: BookOpen },
+    { id: 'converter', label: 'Conversiones', icon: Ruler },
+  ];
+
+  const q = budgetQuery.trim().toLowerCase();
+  const visibleBudgets = q
+    ? budgets.filter((b) =>
+        [b.code, b.title, b.clientCompany, b.clientName].some((v) => (v || '').toLowerCase().includes(q))
+      )
+    : budgets;
+
+  return (
+    <div className="min-h-screen bg-slate-100 text-slate-900">
+      {/* Franja superior */}
+      <div className="bg-slate-900 text-slate-400">
+        <div className="mx-auto flex h-9 max-w-[1440px] items-center justify-between px-5 text-xs sm:px-8">
+          <span className="truncate">Presupuestos · Análisis de Precios Unitarios (APU) · Cotizaciones</span>
+          <span className="hidden items-center gap-1.5 sm:inline-flex">
+            <span className={`h-1.5 w-1.5 rounded-full ${error ? 'bg-rose-500' : 'bg-emerald-400'}`} />
+            {error ? 'Sin conexión con el servidor' : 'Servidor conectado'}
+          </span>
+        </div>
+      </div>
+
+      {/* Barra de navegación */}
+      <header className="sticky top-0 z-30 border-b border-white/60 bg-white/75 shadow-[0_8px_24px_-16px_rgb(15_23_42/0.25)] backdrop-blur-xl backdrop-saturate-150">
+        <div className="mx-auto flex h-16 max-w-[1440px] items-center gap-6 px-5 sm:px-8">
+          <button type="button" onClick={() => setView('budgets')} className="flex shrink-0 items-center gap-2.5">
+            <ArcaMark />
+            <ArcaWordmark className="hidden text-[22px] text-slate-900 sm:inline-flex" />
+          </button>
+
+          <nav className="flex h-full min-w-0 flex-1 items-stretch gap-1 overflow-x-auto sm:justify-center sm:gap-6">
+            {navItems.map(({ id, label, count, icon: Icon }) => {
+              const active = view === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setView(id)}
+                  aria-current={active ? 'page' : undefined}
+                  aria-label={label}
+                  className={`relative inline-flex shrink-0 items-center gap-2 px-2 text-sm font-medium transition ${
+                    active ? 'text-slate-900' : 'text-slate-500 hover:text-slate-900'
+                  }`}
+                >
+                  <Icon className="h-4 w-4 md:hidden" />
+                  <span className="hidden md:inline">{label}</span>
+                  {count !== undefined && <span className="num text-xs text-slate-400">{count}</span>}
+                  <span
+                    className={`absolute inset-x-2 bottom-0 h-0.5 rounded-full bg-sky-500 transition-opacity ${
+                      active ? 'opacity-100' : 'opacity-0'
+                    }`}
+                  />
+                </button>
+              );
+            })}
+          </nav>
+
+          <button type="button" onClick={createNewBudget} className="btn btn-accent">
+            <Plus className="h-4 w-4" />
+            <span className="hidden sm:inline">Nuevo presupuesto</span>
+          </button>
+        </div>
+      </header>
+
+      {toast && (
+        <div
+          role="status"
+          className="panel-dark fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-full px-5 py-3 text-sm font-medium"
+        >
+          {toast}
+        </div>
+      )}
+
+      {/* Contenido principal */}
+      <div className="mx-auto max-w-[1440px] px-5 py-8 sm:px-8">
+        {loading ? (
+          <div className="card p-16 text-center text-sm text-slate-500">
+            Cargando presupuestos, plantillas APU y catálogo de insumos…
+          </div>
+        ) : error ? (
+          <div className="card p-10 text-center">
+            <div className="text-lg font-bold text-rose-700">No se pudo conectar con el servidor</div>
+            <p className="mx-auto mt-2 max-w-lg text-sm text-slate-500">{error}</p>
+            <button type="button" onClick={loadAll} className="btn btn-primary mt-6">
+              Reintentar conexión
+            </button>
+          </div>
+        ) : view === 'converter' ? (
+          <UnitConverter />
+        ) : view === 'catalog' ? (
+          <CatalogManager
+            items={catalog}
+            onSave={async (item) => {
+              await api.saveCatalogItem(item);
+              await loadAll();
+            }}
+            onDelete={async (id) => {
+              await api.deleteCatalogItem(id);
+              setCatalog((prev) => prev.filter((x) => x.id !== id));
+            }}
+            onImportCsv={async (csv) => {
+              const res = await api.importCatalogCsv(csv);
+              await loadAll();
+              return res.count;
+            }}
+          />
+        ) : view === 'templates' ? (
+          <TemplatesManager
+            templates={templates}
+            activeBudget={activeBudget}
+            onInsertTemplate={handleInsertTemplate}
+            onDeleteTemplate={async (id) => {
+              await api.deleteTemplate(id);
+              setTemplates((prev) => prev.filter((x) => x.id !== id));
+            }}
+          />
+        ) : (
+          <div className="grid grid-cols-1 gap-6 xl:grid-cols-[300px_minmax(0,1fr)]">
+            {/* Lista de proyectos: carrusel en pantallas angostas, columna fija en escritorio */}
+            <aside className="min-w-0 xl:sticky xl:top-24 xl:self-start">
+              <div className="mb-4 flex items-end justify-between gap-3 px-1">
+                <div>
+                  <h2 className="text-xl font-bold tracking-tight">Proyectos</h2>
+                  <p className="text-xs text-slate-500">{budgets.length} cotizaciones</p>
+                </div>
+                <button type="button" onClick={createNewBudget} className="btn btn-soft btn-sm">
+                  <Plus className="h-3.5 w-3.5" />
+                  Nuevo
+                </button>
+              </div>
+
+              {budgets.length > 3 && (
+                <div className="relative mb-3">
+                  <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="search"
+                    value={budgetQuery}
+                    onChange={(e) => setBudgetQuery(e.target.value)}
+                    placeholder="Buscar proyecto o cliente"
+                    className="field rounded-full bg-white pl-10"
+                  />
+                </div>
+              )}
+
+              <div className="-mx-5 flex snap-x gap-3 overflow-x-auto px-5 pb-2 xl:mx-0 xl:block xl:max-h-[calc(100vh-13rem)] xl:space-y-3 xl:overflow-y-auto xl:px-0 xl:pb-0">
+                {visibleBudgets.map((b) => {
+                  const comp = computeBudget(b);
+                  const isActive = b.id === activeBudgetId;
+                  const isDirty = Boolean(dirtyIds[b.id]);
+                  return (
+                    <div
+                      key={b.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setActiveBudgetId(b.id)}
+                      onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && setActiveBudgetId(b.id)}
+                      className={`group card card-hover w-72 shrink-0 snap-start cursor-pointer p-5 xl:w-auto ${
+                        isActive ? 'ring-2 ring-sky-500 ring-offset-2 ring-offset-slate-100' : ''
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="chip bg-slate-100 text-slate-600">
+                          {DOMAIN_LABELS[b.domain] || b.domain}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          {isDirty && (
+                            <span className="chip bg-sky-50 text-sky-700" title="Cambios sin guardar">
+                              Sin guardar
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (window.confirm(`¿Eliminar "${b.title}"? Esta acción no se puede deshacer.`)) {
+                                handleDeleteBudget(b.id);
+                              }
+                            }}
+                            className="icon-btn icon-btn-danger h-7 w-7 opacity-0 group-hover:opacity-100 focus:opacity-100"
+                            title="Eliminar presupuesto"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="mt-3 line-clamp-2 text-[15px] leading-snug font-semibold text-slate-900">
+                        {b.title}
+                      </div>
+                      <div className="mt-1 truncate text-xs text-slate-500">
+                        {b.code} · {b.clientCompany || b.clientName || 'Sin cliente'}
+                      </div>
+                      <div className="num mt-4 text-lg font-bold text-slate-900">
+                        {formatMoney(comp.summary.grandTotal, b.currency)}
+                      </div>
+                    </div>
+                  );
+                })}
+                {visibleBudgets.length === 0 && (
+                  <div className="card w-72 shrink-0 p-6 text-center text-sm text-slate-500 xl:w-auto">
+                    Sin resultados para “{budgetQuery}”.
+                  </div>
+                )}
+              </div>
+            </aside>
+
+            {/* Área principal de Presupuesto y APU */}
+            <main className="min-w-0">
+              {activeBudget ? (
+                <BudgetEditor
+                  budget={activeBudget}
+                  catalog={catalog}
+                  templates={templates}
+                  saving={saving}
+                  dirty={Boolean(dirtyIds[activeBudget.id])}
+                  onChange={handleBudgetChange}
+                  onSave={handleSaveActiveBudget}
+                  onOpenPreview={(tab) => setPreviewTab(tab)}
+                  onSaveAsTemplate={handleSaveAsTemplate}
+                  onDuplicateBudget={duplicateActiveBudget}
+                />
+              ) : (
+                <div className="card p-16 text-center">
+                  <div className="text-2xl font-bold tracking-tight">Empieza tu primera cotización</div>
+                  <p className="mt-2 text-sm text-slate-500">
+                    Crea un presupuesto y desglosa cada partida con su análisis de precio unitario.
+                  </p>
+                  <button type="button" onClick={createNewBudget} className="btn btn-primary mt-6">
+                    <Plus className="h-4 w-4" />
+                    Crear presupuesto
+                  </button>
+                </div>
+              )}
+            </main>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default App;

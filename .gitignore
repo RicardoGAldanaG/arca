@@ -1,0 +1,19 @@
+# Dependencias y builds
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Python
+__pycache__/
+*.pyc
+
+# Datos locales (base de datos SQLite con presupuestos reales)
+data/*.db
+data/*.db-journal
+
+# Entorno / editor
+.env
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

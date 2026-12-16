@@ -1,0 +1,240 @@
+@import "tailwindcss";
+
+/*
+ * ARCA — sistema de diseño inspirado en la línea visual de Xiaomi Store:
+ * superficies con luz cenital. Cada nivel tiene profundidad propia:
+ *   lienzo (gris con degradado)  →  tarjeta (elevada, borde superior iluminado)
+ *   →  mosaico (relieve sutil dentro de la tarjeta)  →  campo (hundido, sombra interior)
+ * Los botones son "teclas" con degradado, brillo superior y sombra de color al pasar el cursor.
+ * Colores originales: slate (neutros), sky (acento) y colores por categoría.
+ */
+
+@theme {
+  /* Outfit: geométrica de arcos de medio punto, en sintonía con el isotipo de ARCA (OFL, empaquetada). */
+  --font-sans: "Outfit Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+
+  /* Elevaciones: cada sombra combina contacto (cercana y nítida) + ambiente (lejana y difusa) */
+  --shadow-e1: 0 1px 1px rgb(15 23 42 / 0.04), 0 2px 6px -2px rgb(15 23 42 / 0.08);
+  --shadow-e2: 0 1px 2px rgb(15 23 42 / 0.05), 0 6px 14px -6px rgb(15 23 42 / 0.10), 0 22px 44px -24px rgb(15 23 42 / 0.18);
+  --shadow-e3: 0 2px 4px rgb(15 23 42 / 0.05), 0 14px 28px -10px rgb(15 23 42 / 0.16), 0 40px 70px -30px rgb(15 23 42 / 0.28);
+  --shadow-lift: var(--shadow-e3);
+  --shadow-soft: var(--shadow-e1);
+  --shadow-inset: inset 0 1px 2px rgb(15 23 42 / 0.10), inset 0 0 0 1px rgb(15 23 42 / 0.04);
+  --shadow-glow-sky: 0 8px 22px -8px rgb(14 165 233 / 0.65);
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    @apply text-slate-900;
+    background:
+      radial-gradient(1200px 600px at 85% -10%, rgb(224 242 254 / 0.9), transparent 60%),
+      radial-gradient(900px 500px at -10% 10%, rgb(255 255 255 / 0.9), transparent 55%),
+      linear-gradient(180deg, #eef2f6 0%, #e6ebf1 100%);
+    background-attachment: fixed;
+  }
+
+  input[type="number"]::-webkit-inner-spin-button,
+  input[type="number"]::-webkit-outer-spin-button {
+    opacity: 0.5;
+  }
+
+  ::selection {
+    @apply bg-sky-200 text-slate-900;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-sky-500);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  /* ── Superficies ─────────────────────────────────────────── */
+  .card {
+    @apply rounded-3xl;
+    background: linear-gradient(180deg, #ffffff 0%, #fbfcfd 100%);
+    box-shadow: inset 0 1px 0 rgb(255 255 255), 0 0 0 1px rgb(15 23 42 / 0.04), var(--shadow-e2);
+  }
+  .card-hover {
+    transition: transform 0.35s cubic-bezier(0.2, 0.7, 0.2, 1), box-shadow 0.35s ease;
+  }
+  .card-hover:hover {
+    transform: translateY(-4px);
+    box-shadow: inset 0 1px 0 rgb(255 255 255), 0 0 0 1px rgb(15 23 42 / 0.05), var(--shadow-e3);
+  }
+  /* Mosaico en relieve dentro de una tarjeta */
+  .tile {
+    @apply rounded-2xl;
+    background: linear-gradient(180deg, #ffffff 0%, #f6f8fa 100%);
+    box-shadow: inset 0 1px 0 rgb(255 255 255), 0 0 0 1px rgb(15 23 42 / 0.05), var(--shadow-e1);
+  }
+  /* Zona hundida (paneles de configuración, selectores) */
+  .well {
+    @apply rounded-2xl bg-slate-100/80;
+    box-shadow: inset 0 2px 4px rgb(15 23 42 / 0.06), inset 0 0 0 1px rgb(15 23 42 / 0.03);
+  }
+  /* Bloque oscuro con brillo de acento (precios destacados) */
+  .panel-dark {
+    @apply relative overflow-hidden rounded-3xl text-white;
+    background:
+      radial-gradient(120% 140% at 100% 0%, rgb(14 165 233 / 0.35), transparent 55%),
+      linear-gradient(160deg, #1e293b 0%, #0f172a 55%, #020617 100%);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12), 0 0 0 1px rgb(2 6 23 / 0.6), 0 24px 48px -20px rgb(2 6 23 / 0.55);
+  }
+
+  /* ── Botones tipo tecla ───────────────────────────────────── */
+  .btn {
+    @apply inline-flex h-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full px-5 text-[13px] font-semibold whitespace-nowrap select-none disabled:cursor-not-allowed disabled:opacity-45;
+    transition: transform 0.15s ease, box-shadow 0.2s ease, background 0.2s ease, color 0.2s ease;
+  }
+  .btn:not(:disabled):active {
+    transform: translateY(1px) scale(0.985);
+  }
+  .btn-sm {
+    @apply h-8 px-3.5 text-xs;
+  }
+  .btn-primary {
+    @apply text-white;
+    background: linear-gradient(180deg, #334155 0%, #0f172a 100%);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18), 0 0 0 1px rgb(2 6 23 / 0.8), 0 4px 10px -4px rgb(2 6 23 / 0.5);
+  }
+  .btn-primary:not(:disabled):hover {
+    background: linear-gradient(180deg, #475569 0%, #1e293b 100%);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.2), 0 0 0 1px rgb(2 6 23 / 0.8), 0 10px 20px -8px rgb(2 6 23 / 0.55);
+  }
+  .btn-accent {
+    @apply text-slate-950;
+    background: linear-gradient(180deg, #7dd3fc 0%, #0ea5e9 100%);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.55), 0 0 0 1px rgb(2 132 199 / 0.55), var(--shadow-glow-sky);
+  }
+  .btn-accent:not(:disabled):hover {
+    background: linear-gradient(180deg, #bae6fd 0%, #38bdf8 100%);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.6), 0 0 0 1px rgb(2 132 199 / 0.55), 0 12px 28px -8px rgb(14 165 233 / 0.75);
+  }
+  /* Tecla clara en relieve */
+  .btn-soft,
+  .btn-outline {
+    @apply text-slate-800;
+    background: linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%);
+    box-shadow: inset 0 1px 0 rgb(255 255 255), 0 0 0 1px rgb(15 23 42 / 0.08), 0 1px 2px rgb(15 23 42 / 0.08);
+  }
+  .btn-soft:not(:disabled):hover,
+  .btn-outline:not(:disabled):hover {
+    @apply text-slate-950;
+    box-shadow: inset 0 1px 0 rgb(255 255 255), 0 0 0 1px rgb(15 23 42 / 0.12), 0 6px 14px -6px rgb(15 23 42 / 0.25);
+  }
+  .btn-ghost {
+    @apply text-slate-600 hover:bg-slate-900/5 hover:text-slate-900;
+  }
+  .icon-btn {
+    @apply inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-slate-400 transition hover:bg-white hover:text-slate-800 hover:shadow-e1;
+  }
+  .icon-btn-danger {
+    @apply hover:bg-rose-50 hover:text-rose-600;
+  }
+
+  /* Control segmentado: riel hundido + pastilla activa en relieve */
+  .segmented {
+    @apply inline-flex items-center gap-1 rounded-full p-1;
+    background: rgb(226 232 240 / 0.7);
+    box-shadow: inset 0 1px 3px rgb(15 23 42 / 0.10);
+  }
+  .segmented > button {
+    @apply inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium text-slate-600 transition hover:text-slate-900;
+  }
+  .segmented > button[aria-pressed="true"] {
+    @apply bg-white text-slate-900;
+    box-shadow: inset 0 1px 0 rgb(255 255 255), 0 0 0 1px rgb(15 23 42 / 0.06), 0 2px 6px -1px rgb(15 23 42 / 0.15);
+  }
+
+  /* ── Campos hundidos ──────────────────────────────────────── */
+  .field {
+    @apply w-full rounded-xl border border-transparent bg-slate-100 px-3 py-2 text-sm text-slate-900 transition placeholder:text-slate-400 focus:border-sky-500 focus:bg-white focus:outline-none disabled:opacity-40;
+    box-shadow: var(--shadow-inset);
+  }
+  .field:hover:not(:focus):not(:disabled) {
+    @apply bg-slate-200/60;
+  }
+  .field:focus {
+    box-shadow: inset 0 1px 2px rgb(15 23 42 / 0.06), 0 0 0 4px rgb(14 165 233 / 0.15);
+  }
+  .field-sm {
+    @apply rounded-lg px-2 py-1 text-xs;
+  }
+  /* Campo "en línea" dentro de tablas: invisible hasta pasar el cursor */
+  .field-inline {
+    @apply w-full rounded-lg border border-transparent bg-transparent px-2 py-1 text-slate-900 transition hover:bg-slate-100 focus:border-sky-500 focus:bg-white focus:ring-4 focus:ring-sky-500/15 focus:outline-none;
+  }
+  .field-inline:hover:not(:focus) {
+    box-shadow: var(--shadow-inset);
+  }
+  .label {
+    @apply mb-1.5 block text-xs font-medium text-slate-500;
+  }
+
+  /* ── Texto y etiquetas ────────────────────────────────────── */
+  .chip {
+    @apply inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap;
+    box-shadow: inset 0 0 0 1px rgb(15 23 42 / 0.04);
+  }
+  .eyebrow {
+    @apply text-xs font-medium text-slate-500;
+  }
+  .page-title {
+    @apply text-3xl font-bold tracking-tight text-slate-900;
+  }
+  .num {
+    font-variant-numeric: tabular-nums;
+    @apply tracking-tight;
+  }
+
+  /* ── Tablas ───────────────────────────────────────────────── */
+  .table-clean thead th {
+    @apply px-3 py-3 text-[11px] font-medium whitespace-nowrap text-slate-400;
+    background: linear-gradient(180deg, rgb(248 250 252 / 0.9), rgb(248 250 252 / 0.4));
+  }
+  .table-clean tbody tr {
+    @apply transition-colors hover:bg-sky-50/40;
+  }
+}
+
+@media print {
+  @page {
+    size: letter;
+    margin: 12mm 14mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-container {
+    box-shadow: none !important;
+    border: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    max-width: 100% !important;
+  }
+
+  .print-break-avoid {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .print-page-break {
+    break-before: page;
+    page-break-before: always;
+  }
+}
