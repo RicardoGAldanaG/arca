@@ -362,8 +362,51 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({
       )}
 
       {/* Tabla de Insumos */}
-      <div className="card overflow-hidden">
-        <div className="overflow-x-auto">
+      {/* Celular: lista de tarjetas */}
+      <ul className="card divide-y divide-slate-100 overflow-hidden md:hidden">
+        {filtered.map((res) => (
+          <li key={res.id} className="px-4 py-3.5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`inline-block rounded-md border px-2 py-0.5 text-[11px] font-semibold ${CATEGORY_META[res.category].bg} ${CATEGORY_META[res.category].color}`}
+                  >
+                    {CATEGORY_META[res.category].short}
+                  </span>
+                  <span className="num text-[11px] text-slate-400">{res.code}</span>
+                </div>
+                <div className="mt-1 font-semibold leading-snug text-slate-900">{res.name}</div>
+                <div className="mt-0.5 text-xs text-slate-500">
+                  {[DOMAIN_LABELS[res.domain] || res.domain, res.supplier].filter(Boolean).join(' · ')}
+                </div>
+              </div>
+              <div className="shrink-0 text-right">
+                <div className="num font-bold text-slate-900">{formatMoney(res.unitCost, 'USD')}</div>
+                <div className="text-[11px] text-slate-500">por {res.uom}</div>
+              </div>
+            </div>
+            <div className="mt-2 flex items-center justify-end gap-1">
+              <button type="button" onClick={() => setEditing(res)} className="btn btn-ghost btn-sm text-sky-700">
+                Editar
+              </button>
+              <button
+                type="button"
+                onClick={() => window.confirm(`¿Eliminar "${res.name}" del catálogo?`) && onDelete(res.id)}
+                className="icon-btn icon-btn-danger"
+                title="Eliminar insumo"
+                aria-label="Eliminar insumo"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </li>
+        ))}
+        {filtered.length === 0 && <li className="px-4 py-8 text-center text-slate-500">No se encontraron insumos.</li>}
+      </ul>
+
+      <div className="card hidden overflow-hidden md:block">
+        <div className="relative overflow-x-auto">
           <table className="table-clean w-full text-left text-[13px]">
             <thead>
               <tr>

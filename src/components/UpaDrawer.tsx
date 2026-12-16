@@ -138,25 +138,28 @@ export const UpaDrawer: React.FC<UpaDrawerProps> = ({
     <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/40 backdrop-blur-sm">
       <div role="dialog" aria-modal="true" className="flex h-full w-full max-w-6xl flex-col overflow-hidden bg-slate-100 shadow-2xl sm:rounded-l-3xl">
         {/* Encabezado */}
-        <div className="flex items-center justify-between gap-4 bg-white px-6 py-5 sm:px-8">
+        <div className="flex items-center justify-between gap-3 bg-white px-4 py-4 sm:gap-4 sm:px-8 sm:py-5">
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-xs font-medium text-sky-600">
-              <Layers className="h-3.5 w-3.5" />
-              Análisis de Precio Unitario (APU) y Desglose de Costos
+              <Layers className="h-3.5 w-3.5 shrink-0" />
+              <span className="sm:hidden">Análisis de precio unitario</span>
+              <span className="hidden sm:inline">Análisis de Precio Unitario (APU) y Desglose de Costos</span>
             </div>
-            <h2 className="mt-1 truncate text-xl font-bold tracking-tight text-slate-900">
+            <h2 className="mt-1 line-clamp-2 text-lg leading-snug font-bold tracking-tight text-slate-900 sm:truncate sm:text-xl">
               {item.code ? `${item.code} — ` : ''}
               {item.name || 'Partida sin título'}
             </h2>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
               onClick={() => onSaveAsTemplate(item)}
-              className="btn btn-soft btn-sm"
+              className="btn btn-soft btn-sm px-3 sm:px-4"
+              title="Guardar como plantilla"
+              aria-label="Guardar como plantilla"
             >
               <BookmarkPlus className="h-3.5 w-3.5 text-sky-600" />
-              Guardar como Plantilla
+              <span className="hidden sm:inline">Guardar como Plantilla</span>
             </button>
             <button
               type="button"
@@ -172,7 +175,7 @@ export const UpaDrawer: React.FC<UpaDrawerProps> = ({
         {/* Contenido */}
         <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-6">
           {/* Metadatos de la partida */}
-          <div className="card grid grid-cols-1 gap-4 p-6 md:grid-cols-12">
+          <div className="card grid grid-cols-1 gap-4 p-5 sm:p-6 md:grid-cols-12">
             <div className="md:col-span-2">
               <label className="label">Código</label>
               <input
@@ -233,11 +236,11 @@ export const UpaDrawer: React.FC<UpaDrawerProps> = ({
           {/* Resumen de composición y cascada */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
             <div className="card p-4 lg:col-span-7">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <h3 className="text-sm font-semibold text-slate-800">
                   Composición del Costo Directo (por 1 {item.uom || 'unidad'})
                 </h3>
-                <div className="segmented">
+                <div className="segmented self-start">
                   <button
                     type="button"
                     onClick={() => updateField('itemType', 'upa')}
@@ -256,18 +259,18 @@ export const UpaDrawer: React.FC<UpaDrawerProps> = ({
               </div>
 
               {item.itemType === 'simple' ? (
-                <div className="well mt-4 bg-amber-50 p-5">
+                <div className="well mt-4 bg-amber-50 p-4 sm:p-5">
                   <label className="block text-xs font-medium text-amber-900">
                     Costo Directo Unitario (antes de Indirectos, Imprevistos y Utilidad)
                   </label>
-                  <div className="mt-2 flex items-center gap-3">
+                  <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
                     <input
                       type="number"
                       step="any"
                       min="0"
                       value={item.simpleUnitCost ?? 0}
                       onChange={(e) => updateField('simpleUnitCost', parseFloat(e.target.value) || 0)}
-                      className="w-48 rounded-lg border border-amber-300 bg-white px-3 py-2 text-base font-semibold tabular-nums focus:border-amber-500 focus:outline-none"
+                      className="w-full rounded-lg sm:w-48 border border-amber-300 bg-white px-3 py-2 text-base font-semibold tabular-nums focus:border-amber-500 focus:outline-none"
                     />
                     <span className="text-xs text-amber-800">
                       por {item.uom || 'unidad'}. Puedes cambiar a Desglose APU en cualquier momento.
@@ -594,7 +597,7 @@ export const UpaDrawer: React.FC<UpaDrawerProps> = ({
                 </div>
               )}
 
-              <div className="overflow-x-auto">
+              <div className="relative overflow-x-auto">
                 <table className="table-clean w-full text-left text-xs">
                   <thead className="border-t border-slate-100">
                     <tr>

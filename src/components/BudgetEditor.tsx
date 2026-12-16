@@ -254,6 +254,38 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
     />
   );
 
+  const itemActions = (secId: string, rawItem: LineItem) => (
+    <>
+      <button
+        type="button"
+        onClick={() => setActiveUpaRef({ sectionId: secId, itemId: rawItem.id })}
+        className="icon-btn hover:bg-sky-50 hover:text-sky-700"
+        title="Analizar APU"
+        aria-label="Analizar APU"
+      >
+        <Layers className="h-4 w-4" />
+      </button>
+      <button
+        type="button"
+        onClick={() => duplicateLineItem(secId, rawItem)}
+        className="icon-btn"
+        title="Duplicar partida"
+        aria-label="Duplicar partida"
+      >
+        <Copy className="h-4 w-4" />
+      </button>
+      <button
+        type="button"
+        onClick={() => deleteLineItem(secId, rawItem.id)}
+        className="icon-btn icon-btn-danger"
+        title="Eliminar partida"
+        aria-label="Eliminar partida"
+      >
+        <Trash2 className="h-4 w-4" />
+      </button>
+    </>
+  );
+
   return (
     <div className="space-y-6">
       {/* Encabezado del presupuesto */}
@@ -692,8 +724,116 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
               )}
 
               {/* Tabla de partidas */}
+              {/* Celular: cada partida como tarjeta, sin desplazamiento horizontal */}
               {!isCollapsed && (
-                <div className="overflow-x-auto border-t border-slate-100">
+                <ul className="divide-y divide-slate-100 border-t border-slate-100 md:hidden">
+                  {sec.items.map((item) => {
+                    const rawItem = rawSection.items.find((x) => x.id === item.id)!;
+                    const c = item.computed;
+                    return (
+                      <li key={item.id} className="px-4 py-4">
+                        <div className="flex items-start gap-2">
+                          <div className="min-w-0 flex-1">
+                            <input
+                              type="text"
+                              value={rawItem.code}
+                              onChange={(e) => updateLineItem(sec.id, item.id, { ...rawItem, code: e.target.value })}
+                              aria-label="Código de la partida"
+                              className="field-inline w-full py-0 text-[11px] font-medium text-slate-400"
+                            />
+                            <textarea
+                              rows={1}
+                              value={rawItem.name}
+                              onChange={(e) =>
+                                updateLineItem(sec.id, item.id, { ...rawItem, name: e.target.value.replace(/\n/g, ' ') })
+                              }
+                              aria-label="Concepto"
+                              className="field-inline w-full resize-none leading-snug font-semibold [field-sizing:content]"
+                            />
+                          </div>
+                          <div className="-mr-1 flex shrink-0 items-center">{itemActions(sec.id, rawItem)}</div>
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 px-2">
+                          {rawItem.itemType === 'simple' ? (
+                            <span className="chip bg-amber-50 text-amber-700">Costo directo fijo</span>
+                          ) : (
+                            <span className="chip bg-sky-50 text-sky-700">
+                              <Layers className="h-3 w-3" />
+                              {rawItem.components.length} insumos APU
+                            </span>
+                          )}
+                          <span className="chip num bg-emerald-50 text-emerald-700">Margen {c.effectiveMarginPct}%</span>
+                        </div>
+                        <div className="mt-3 grid grid-cols-[minmax(0,1fr)_5.5rem] gap-2">
+                          <label className="min-w-0">
+                            <span className="label">Cantidad</span>
+                            <input
+                              type="number"
+                              inputMode="decimal"
+                              step="any"
+                              min="0"
+                              value={rawItem.quantity}
+                              onChange={(e) =>
+                                updateLineItem(sec.id, item.id, { ...rawItem, quantity: parseFloat(e.target.value) || 0 })
+                              }
+                              className="field field-sm num font-semibold"
+                            />
+                          </label>
+                          <label className="min-w-0">
+                            <span className="label">Unidad</span>
+                            <input
+                              list="editor-uom-list"
+                              value={rawItem.uom}
+                              onChange={(e) => updateLineItem(sec.id, item.id, { ...rawItem, uom: e.target.value })}
+                              className="field field-sm"
+                            />
+                          </label>
+                          {rawItem.itemType === 'simple' && (
+                            <label className="col-span-2">
+                              <span className="label">Costo directo unitario</span>
+                              <input
+                                type="number"
+                                inputMode="decimal"
+                                step="any"
+                                min="0"
+                                value={rawItem.simpleUnitCost ?? 0}
+                                onChange={(e) =>
+                                  updateLineItem(sec.id, item.id, { ...rawItem, simpleUnitCost: parseFloat(e.target.value) || 0 })
+                                }
+                                className="field field-sm num bg-amber-50 font-semibold"
+                              />
+                            </label>
+                          )}
+                        </div>
+                        <div className="well mt-3 flex items-end justify-between gap-3 px-3.5 py-2.5">
+                          <div className="min-w-0 text-xs text-slate-500">
+                            <div>
+                              P. unitario <span className="num font-semibold text-slate-900">{formatMoney(c.unitPrice, cur)}</span>
+                            </div>
+                            {c.netUnitPrice !== undefined && (
+                              <div className="font-medium text-emerald-700">
+                                Neto <span className="num">{formatMoney(c.netUnitPrice, cur)}</span>
+                              </div>
+                            )}
+                          </div>
+                          <div className="text-right">
+                            <div className="text-[11px] text-slate-500">Importe</div>
+                            <div className="num text-base font-bold text-slate-900">{formatMoney(c.lineSubtotal, cur)}</div>
+                          </div>
+                        </div>
+                      </li>
+                    );
+                  })}
+                  {sec.items.length === 0 && (
+                    <li className="px-4 py-8 text-center text-sm text-slate-400">
+                      Aún no hay partidas. Agrega una partida APU, una partida directa o inserta una plantilla.
+                    </li>
+                  )}
+                </ul>
+              )}
+
+              {!isCollapsed && (
+                <div className="relative hidden overflow-x-auto border-t border-slate-100 md:block">
                   <table className="table-clean w-full text-left text-[13px]">
                     <thead>
                       <tr>
@@ -799,31 +939,8 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
                               {formatMoney(c.lineSubtotal, cur)}
                             </td>
                             <td className="py-3 pr-4 pl-1 text-right align-middle whitespace-nowrap sm:pr-6">
-                              <div className="inline-flex items-center opacity-50 transition group-hover:opacity-100 focus-within:opacity-100">
-                                <button
-                                  type="button"
-                                  onClick={() => setActiveUpaRef({ sectionId: sec.id, itemId: item.id })}
-                                  className="icon-btn hover:bg-sky-50 hover:text-sky-700"
-                                  title="Analizar APU"
-                                >
-                                  <Layers className="h-4 w-4" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => duplicateLineItem(sec.id, rawItem)}
-                                  className="icon-btn"
-                                  title="Duplicar partida"
-                                >
-                                  <Copy className="h-4 w-4" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => deleteLineItem(sec.id, item.id)}
-                                  className="icon-btn icon-btn-danger"
-                                  title="Eliminar partida"
-                                >
-                                  <Trash2 className="h-4 w-4" />
-                                </button>
+                              <div className="inline-flex items-center opacity-50 transition group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
+                                {itemActions(sec.id, rawItem)}
                               </div>
                             </td>
                           </tr>

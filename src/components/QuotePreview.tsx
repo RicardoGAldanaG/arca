@@ -64,9 +64,9 @@ export const QuotePreview: React.FC<QuotePreviewProps> = ({
   return (
     <div className="min-h-screen bg-slate-100 pb-12">
       {/* Barra de herramientas */}
-      <div className="no-print sticky top-0 z-30 border-b border-slate-200/70 bg-white/90 px-5 py-3 backdrop-blur-xl sm:px-8">
+      <div className="no-print sticky top-0 z-30 border-b border-slate-200/70 bg-white/90 px-4 py-3 backdrop-blur-xl sm:px-8">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-3">
             <button
               type="button"
               onClick={onClose}
@@ -76,6 +76,7 @@ export const QuotePreview: React.FC<QuotePreviewProps> = ({
               Volver
             </button>
 
+            <div className="max-w-full overflow-x-auto">
             <div className="segmented">
               <button
                 type="button"
@@ -83,7 +84,7 @@ export const QuotePreview: React.FC<QuotePreviewProps> = ({
                 aria-pressed={tab === 'quote'}
               >
                 <FileText className="h-3.5 w-3.5" />
-                Cotización para Cliente
+                Cotización<span className="hidden sm:inline"> para Cliente</span>
               </button>
               <button
                 type="button"
@@ -91,7 +92,7 @@ export const QuotePreview: React.FC<QuotePreviewProps> = ({
                 aria-pressed={tab === 'upa'}
               >
                 <Layers className="h-3.5 w-3.5" />
-                Hojas Técnicas APU
+                Hojas<span className="hidden sm:inline"> Técnicas</span> APU
               </button>
               <button
                 type="button"
@@ -101,9 +102,10 @@ export const QuotePreview: React.FC<QuotePreviewProps> = ({
                 Explosión de Insumos
               </button>
             </div>
+            </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {tab === 'quote' && (
               <button
                 type="button"
@@ -125,7 +127,7 @@ export const QuotePreview: React.FC<QuotePreviewProps> = ({
             <button
               type="button"
               onClick={() => window.print()}
-              className="btn btn-primary"
+              className="btn btn-primary btn-sm sm:h-10 sm:px-5"
             >
               <Printer className="h-4 w-4" />
               Imprimir / PDF
@@ -265,7 +267,8 @@ export const QuotePreview: React.FC<QuotePreviewProps> = ({
                     {formatMoney(sec.computed.subtotal, cur)}
                   </span>
                 </div>
-                <table className="w-full text-left text-xs">
+                <div className="relative overflow-x-auto print:overflow-visible">
+<table className="w-full min-w-[32rem] text-left text-xs print:min-w-0">
                   <thead>
                     <tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500">
                       <th className="py-2 pr-2">Código</th>
@@ -321,6 +324,7 @@ export const QuotePreview: React.FC<QuotePreviewProps> = ({
                     ))}
                   </tbody>
                 </table>
+</div>
               </div>
             ))}
 
@@ -450,7 +454,8 @@ export const QuotePreview: React.FC<QuotePreviewProps> = ({
                         {item.uom}.
                       </div>
                     ) : (
-                      <table className="w-full text-left text-xs">
+                      <div className="relative overflow-x-auto print:overflow-visible">
+<table className="w-full min-w-[32rem] text-left text-xs print:min-w-0">
                         <thead className="bg-slate-50 text-[11px] uppercase text-slate-500">
                           <tr>
                             <th className="px-3 py-2">Categoría</th>
@@ -484,6 +489,7 @@ export const QuotePreview: React.FC<QuotePreviewProps> = ({
                           ))}
                         </tbody>
                       </table>
+</div>
                     )}
 
                     <div className="grid grid-cols-2 gap-2 border-t border-slate-200 bg-slate-50 px-4 py-2.5 text-xs sm:grid-cols-6">
@@ -525,7 +531,8 @@ export const QuotePreview: React.FC<QuotePreviewProps> = ({
             <p className="mb-3 text-xs text-slate-600">
               Cantidades consolidadas de insumos y costos totales del proyecto en todas las partidas APU.
             </p>
-            <table className="w-full text-left text-xs">
+            <div className="relative overflow-x-auto print:overflow-visible">
+<table className="w-full min-w-[32rem] text-left text-xs print:min-w-0">
               <thead className="border-b-2 border-slate-200 bg-slate-50 text-[11px] uppercase text-slate-500">
                 <tr>
                   <th className="px-3 py-2.5">Categoría</th>
@@ -557,6 +564,7 @@ export const QuotePreview: React.FC<QuotePreviewProps> = ({
                 ))}
               </tbody>
             </table>
+</div>
           </div>
         )}
       </div>

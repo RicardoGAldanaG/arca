@@ -145,7 +145,7 @@
     box-shadow: inset 0 1px 3px rgb(15 23 42 / 0.10);
   }
   .segmented > button {
-    @apply inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium text-slate-600 transition hover:text-slate-900;
+    @apply inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium whitespace-nowrap text-slate-600 transition hover:text-slate-900;
   }
   .segmented > button[aria-pressed="true"] {
     @apply bg-white text-slate-900;

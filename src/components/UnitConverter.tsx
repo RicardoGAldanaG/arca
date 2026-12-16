@@ -107,7 +107,7 @@ export const UnitConverter: React.FC = () => {
         </p>
       </div>
 
-      <div className="-mx-5 overflow-x-auto px-5 pb-1 sm:mx-0 sm:px-0">
+      <div className="-mx-4 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0">
         <div className="segmented">
           {UNIT_CATEGORIES.map((c) => (
             <button key={c.id} type="button" aria-pressed={c.id === categoryId} onClick={() => selectCategory(c.id)}>

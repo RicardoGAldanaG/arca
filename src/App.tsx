@@ -257,11 +257,11 @@ export function App() {
     );
   }
 
-  const navItems: { id: NavView; label: string; count?: number; icon: typeof FileSpreadsheet }[] = [
-    { id: 'budgets', label: 'Presupuestos', count: budgets.length, icon: FileSpreadsheet },
-    { id: 'templates', label: 'Plantillas APU', count: templates.length, icon: Layers },
-    { id: 'catalog', label: 'Catálogo de insumos', count: catalog.length, icon: BookOpen },
-    { id: 'converter', label: 'Conversiones', icon: Ruler },
+  const navItems: { id: NavView; label: string; short: string; count?: number; icon: typeof FileSpreadsheet }[] = [
+    { id: 'budgets', label: 'Presupuestos', short: 'Presupuestos', count: budgets.length, icon: FileSpreadsheet },
+    { id: 'templates', label: 'Plantillas APU', short: 'Plantillas', count: templates.length, icon: Layers },
+    { id: 'catalog', label: 'Catálogo de insumos', short: 'Insumos', count: catalog.length, icon: BookOpen },
+    { id: 'converter', label: 'Conversiones', short: 'Conversiones', icon: Ruler },
   ];
 
   const q = budgetQuery.trim().toLowerCase();
@@ -289,11 +289,12 @@ export function App() {
         <div className="mx-auto flex h-16 max-w-[1440px] items-center gap-6 px-5 sm:px-8">
           <button type="button" onClick={() => setView('budgets')} className="flex shrink-0 items-center gap-2.5">
             <ArcaMark />
-            <ArcaWordmark className="hidden text-[22px] text-slate-900 sm:inline-flex" />
+            <ArcaWordmark className="text-[20px] text-slate-900 sm:text-[22px]" />
           </button>
 
-          <nav className="flex h-full min-w-0 flex-1 items-stretch gap-1 overflow-x-auto sm:justify-center sm:gap-6">
-            {navItems.map(({ id, label, count, icon: Icon }) => {
+          {/* En pantallas chicas la navegación pasa a la barra inferior */}
+          <nav className="hidden h-full min-w-0 flex-1 items-stretch justify-center gap-6 md:flex">
+            {navItems.map(({ id, label, count }) => {
               const active = view === id;
               return (
                 <button
@@ -306,8 +307,7 @@ export function App() {
                     active ? 'text-slate-900' : 'text-slate-500 hover:text-slate-900'
                   }`}
                 >
-                  <Icon className="h-4 w-4 md:hidden" />
-                  <span className="hidden md:inline">{label}</span>
+                  <span>{label}</span>
                   {count !== undefined && <span className="num text-xs text-slate-400">{count}</span>}
                   <span
                     className={`absolute inset-x-2 bottom-0 h-0.5 rounded-full bg-sky-500 transition-opacity ${
@@ -319,24 +319,57 @@ export function App() {
             })}
           </nav>
 
-          <button type="button" onClick={createNewBudget} className="btn btn-accent">
+          <div className="flex-1 md:hidden" />
+          <button type="button" onClick={createNewBudget} className="btn btn-accent" aria-label="Nuevo presupuesto">
             <Plus className="h-4 w-4" />
             <span className="hidden sm:inline">Nuevo presupuesto</span>
           </button>
         </div>
       </header>
 
+      {/* Barra de navegación inferior (celular y tableta chica) */}
+      <nav
+        aria-label="Secciones"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-white/70 bg-white/85 pb-[env(safe-area-inset-bottom)] shadow-[0_-10px_30px_-18px_rgb(15_23_42/0.35)] backdrop-blur-xl backdrop-saturate-150 md:hidden"
+      >
+        <div className="mx-auto grid h-16 max-w-md grid-cols-4">
+          {navItems.map(({ id, short, icon: Icon }) => {
+            const active = view === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setView(id)}
+                aria-current={active ? 'page' : undefined}
+                className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition ${
+                  active ? 'text-sky-600' : 'text-slate-500'
+                }`}
+              >
+                <span
+                  className={`flex h-7 w-12 items-center justify-center rounded-full transition ${
+                    active ? 'bg-sky-100 shadow-[inset_0_1px_2px_rgb(2_132_199/0.15)]' : ''
+                  }`}
+                >
+                  <Icon className="h-[18px] w-[18px]" />
+                </span>
+                {short}
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
       {toast && (
         <div
           role="status"
-          className="panel-dark fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-full px-5 py-3 text-sm font-medium"
+          className="panel-dark fixed bottom-24 left-1/2 z-50 -translate-x-1/2 rounded-full px-5 py-3 text-sm font-medium md:bottom-6"
         >
           {toast}
         </div>
       )}
 
       {/* Contenido principal */}
-      <div className="mx-auto max-w-[1440px] px-5 py-8 sm:px-8">
+      <div className="mx-auto max-w-[1440px] px-4 pt-6 pb-28 sm:px-8 sm:pt-8 md:pb-8">
         {loading ? (
           <div className="card p-16 text-center text-sm text-slate-500">
             Cargando presupuestos, plantillas APU y catálogo de insumos…
@@ -406,7 +439,7 @@ export function App() {
                 </div>
               )}
 
-              <div className="-mx-5 flex snap-x gap-3 overflow-x-auto px-5 pb-2 xl:mx-0 xl:block xl:max-h-[calc(100vh-13rem)] xl:space-y-3 xl:overflow-y-auto xl:px-0 xl:pb-0">
+              <div className="-mx-4 flex snap-x scroll-px-4 gap-3 overflow-x-auto px-4 pt-1 pb-2 sm:-mx-8 sm:scroll-px-8 sm:px-8 xl:mx-0 xl:block xl:max-h-[calc(100vh-13rem)] xl:space-y-3 xl:overflow-y-auto xl:px-0 xl:pb-0">
                 {visibleBudgets.map((b) => {
                   const comp = computeBudget(b);
                   const isActive = b.id === activeBudgetId;
@@ -440,7 +473,7 @@ export function App() {
                                 handleDeleteBudget(b.id);
                               }
                             }}
-                            className="icon-btn icon-btn-danger h-7 w-7 opacity-0 group-hover:opacity-100 focus:opacity-100"
+                            className="icon-btn icon-btn-danger h-7 w-7 opacity-0 group-hover:opacity-100 focus:opacity-100 [@media(hover:none)]:opacity-100"
                             title="Eliminar presupuesto"
                           >
                             <Trash2 className="h-3.5 w-3.5" />

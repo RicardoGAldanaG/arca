@@ -109,10 +109,10 @@ export const QuoteIndicators: React.FC<Props> = ({ budget, computed, onChange })
           </h3>
           <p className="text-xs text-slate-500">Cotización por superficie, anticipo y simulación de descuentos.</p>
         </div>
-        <div className="grid grid-cols-3 gap-3 sm:w-auto">
-          <div className="w-28">{numberInput('Superficie', budget.surfaceM2, 'surfaceM2', { suffix: 'm²' })}</div>
-          <div className="w-24">{numberInput('Anticipo', budget.advancePct, 'advancePct', { step: '5', suffix: '%' })}</div>
-          <label className="w-40">
+        <div className="grid w-full grid-cols-2 gap-3 sm:flex sm:w-auto">
+          <div className="sm:w-28">{numberInput('Superficie', budget.surfaceM2, 'surfaceM2', { suffix: 'm²' })}</div>
+          <div className="sm:w-24">{numberInput('Anticipo', budget.advancePct, 'advancePct', { step: '5', suffix: '%' })}</div>
+          <label className="col-span-2 sm:w-40">
             <span className="label">Redondeo de netos</span>
             <select
               value={budget.priceRounding ?? 0}
@@ -135,7 +135,7 @@ export const QuoteIndicators: React.FC<Props> = ({ budget, computed, onChange })
       <div className="mt-6 grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-3 2xl:grid-cols-5">
         {tiles.map((t) => (
           <div key={t.label} className="tile min-w-0 p-4">
-            <div className="eyebrow truncate" title={t.label}>{t.label}</div>
+            <div className="eyebrow line-clamp-2" title={t.label}>{t.label}</div>
             <div className="num mt-1.5 truncate text-lg font-bold text-slate-900 sm:text-xl">
               {area > 0 ? formatMoney(t.value, cur) : '—'}
             </div>
@@ -166,7 +166,7 @@ export const QuoteIndicators: React.FC<Props> = ({ budget, computed, onChange })
           type="button"
           onClick={() => setShowMarket((v) => !v)}
           aria-expanded={showMarket}
-          className="btn btn-ghost btn-sm -ml-3"
+          className="btn btn-ghost btn-sm -ml-3 h-auto min-h-9 flex-wrap py-1.5 whitespace-normal"
         >
           {showMarket ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
           <Store className="h-3.5 w-3.5" />
@@ -259,16 +259,16 @@ export const QuoteIndicators: React.FC<Props> = ({ budget, computed, onChange })
           <h4 className="text-sm font-semibold text-slate-900">Escenarios de descuento</h4>
           <span className="text-xs text-slate-400">Sobre el subtotal de lista, sin redondeo. Haz clic para aplicar.</span>
         </div>
-        <div className="mt-3 overflow-x-auto rounded-2xl shadow-[inset_0_0_0_1px_rgb(15_23_42/0.06)]">
+        <div className="relative mt-3 overflow-x-auto rounded-2xl shadow-[inset_0_0_0_1px_rgb(15_23_42/0.06)]">
           <table className="table-clean w-full text-left text-[13px]">
             <thead>
               <tr>
                 <th className="pl-4">Descuento</th>
                 <th className="text-right">Subtotal neto</th>
-                <th className="text-right">{budget.taxName || 'IVA'}</th>
+                <th className="hidden text-right sm:table-cell">{budget.taxName || 'IVA'}</th>
                 <th className="text-right">Total</th>
                 <th className="text-right">Neto por m²</th>
-                <th className="text-right">% del promedio</th>
+                <th className="hidden text-right sm:table-cell">% del promedio</th>
                 <th className="pr-4 text-right">Rango de proyecto</th>
               </tr>
             </thead>
@@ -291,10 +291,10 @@ export const QuoteIndicators: React.FC<Props> = ({ budget, computed, onChange })
                       <span className={`chip num ${active ? 'bg-sky-500 text-white' : 'bg-slate-100 text-slate-700'}`}>{d}%</span>
                     </td>
                     <td className="num px-3 text-right font-semibold">{formatMoney(net, cur)}</td>
-                    <td className="num px-3 text-right text-slate-500">{formatMoney(tax, cur)}</td>
+                    <td className="num hidden px-3 text-right text-slate-500 sm:table-cell">{formatMoney(tax, cur)}</td>
                     <td className="num px-3 text-right font-bold">{formatMoney(total, cur)}</td>
                     <td className="num px-3 text-right">{area > 0 ? formatMoney(net / area, cur) : '—'}</td>
-                    <td className="num px-3 text-right">{area > 0 && avg > 0 ? pct((net / area / avg) * 100) : '—'}</td>
+                    <td className="num hidden px-3 text-right sm:table-cell">{area > 0 && avg > 0 ? pct((net / area / avg) * 100) : '—'}</td>
                     <td className="pr-4 text-right">
                       {hasProjectRange ? (
                         <span className={`chip ${inProjectRange(net) ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
