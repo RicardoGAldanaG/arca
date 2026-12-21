@@ -22,6 +22,8 @@ if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
 import db
+import ingest
+import rag
 from pricing import compute_budget, round_money
 from xlsx_export import build_budget_xlsx
 
@@ -274,6 +276,33 @@ class BudgetHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, {"templates": db.list_templates()})
             return
 
+        if path == "/api/memory/docs":
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "docs": db.list_historical_docs(),
+                    "geminiConfigured": bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")),
+                },
+            )
+            return
+
+        if path == "/api/memory/search":
+            q_str = query.get("q", [""])[0]
+            uom_str = query.get("uom", [""])[0]
+            limit = min(50, max(1, int(query.get("limit", ["20"])[0] or 20)))
+            budgets = [compute_budget(b) for b in db.list_budgets()]
+            res = rag.search_memory(
+                query=q_str,
+                historical_items=db.list_historical_items(),
+                budgets=budgets,
+                templates=db.list_templates(),
+                catalog=db.list_catalog(),
+                limit=limit,
+                uom_filter=uom_str,
+            )
+            self._send_json(HTTPStatus.OK, res)
+            return
+
         # Serve static frontend if built
         if not path.startswith("/api/") and DIST_DIR.exists():
             rel = path.lstrip("/") or "index.html"
@@ -349,6 +378,44 @@ class BudgetHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.CREATED, saved)
             return
 
+        if path == "/api/memory/extract":
+            filename = str(body.get("filename") or "documento.xlsx")
+            content_b64 = body.get("contentBase64") or ""
+            try:
+                raw_bytes = base64.b64decode(content_b64)
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Archivo base64 inválido: {exc}"})
+                return
+            try:
+                extracted = ingest.extract_document(raw_bytes, filename)
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, extracted)
+            return
+
+        if path == "/api/memory/docs":
+            saved = db.save_historical_doc(body)
+            self._send_json(HTTPStatus.CREATED, saved)
+            return
+
+        if path == "/api/memory/search":
+            q_str = str(body.get("query") or "")
+            uom_str = str(body.get("uom") or "")
+            limit = min(50, max(1, int(body.get("limit") or 20)))
+            budgets = [compute_budget(b) for b in db.list_budgets()]
+            res = rag.search_memory(
+                query=q_str,
+                historical_items=db.list_historical_items(),
+                budgets=budgets,
+                templates=db.list_templates(),
+                catalog=db.list_catalog(),
+                limit=limit,
+                uom_filter=uom_str,
+            )
+            self._send_json(HTTPStatus.OK, res)
+            return
+
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
     def do_PUT(self) -> None:
@@ -402,6 +469,11 @@ class BudgetHandler(BaseHTTPRequestHandler):
                 ok = db.delete_template(item_id)
                 self._send_json(HTTPStatus.OK if ok else HTTPStatus.NOT_FOUND, {"deleted": ok})
                 return
+
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "memory" and parts[2] == "docs":
+            ok = db.delete_historical_doc(parts[3])
+            self._send_json(HTTPStatus.OK if ok else HTTPStatus.NOT_FOUND, {"deleted": ok})
+            return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
+  Brain,
   FileSpreadsheet,
   Layers,
   Moon,
@@ -13,6 +14,7 @@ import {
 import { ArcaMark, ArcaWordmark } from './components/ArcaMark';
 import { BudgetEditor } from './components/BudgetEditor';
 import { CatalogManager } from './components/CatalogManager';
+import { HistoricalMemory } from './components/HistoricalMemory';
 import { QuotePreview } from './components/QuotePreview';
 import { TemplatesManager } from './components/TemplatesManager';
 import { UnitConverter } from './components/UnitConverter';
@@ -23,7 +25,9 @@ import type {
   CatalogResource,
   CompanyProfile,
   DomainType,
+  ExtractedDoc,
   LineItem,
+  MemoryMatch,
   UpaTemplate,
 } from './types/budget';
 
@@ -46,7 +50,7 @@ const DOMAIN_LABELS: Record<DomainType, string> = {
   general: 'General',
 };
 
-type NavView = 'budgets' | 'catalog' | 'templates' | 'converter';
+type NavView = 'budgets' | 'catalog' | 'templates' | 'memory' | 'converter';
 
 export function App() {
   const [view, setView] = useState<NavView>('budgets');
@@ -268,6 +272,118 @@ export function App() {
     showToast(`"${tpl.name}" insertado en ${activeBudget.code}.`);
   };
 
+  const handleImportDocAsBudget = async (doc: ExtractedDoc) => {
+    const today = new Date().toISOString().slice(0, 10);
+    const valid = new Date(Date.now() + 30 * 86400_000).toISOString().slice(0, 10);
+    const sectionsMap = new Map<string, LineItem[]>();
+    for (const it of doc.items) {
+      const secTitle = it.sectionTitle || '01. Partidas Importadas';
+      const hasComps = it.components && it.components.length > 0;
+      const line: LineItem = {
+        id: uid('item'),
+        code: it.code || 'IMP',
+        name: it.name,
+        description: it.description || '',
+        uom: it.uom || 'unidad',
+        quantity: it.quantity || 1,
+        itemType: hasComps ? 'upa' : 'simple',
+        simpleUnitCost: hasComps ? 0 : (it.unitCost > 0 ? it.unitCost : it.unitPrice),
+        overrideRates: false,
+        components: hasComps ? it.components.map((c) => ({ ...c, id: uid('comp') })) : [],
+      };
+      const arr = sectionsMap.get(secTitle) || [];
+      arr.push(line);
+      sectionsMap.set(secTitle, arr);
+    }
+
+    const draft: Budget = {
+      id: '',
+      code: `IMP-${new Date().getFullYear()}-${String(budgets.length + 1).padStart(3, '0')}`,
+      title: doc.title || 'Presupuesto importado',
+      domain: doc.domain || 'construction',
+      status: 'draft',
+      clientName: doc.client || '',
+      clientCompany: doc.client || '',
+      clientEmail: '',
+      clientAddress: '',
+      currency: doc.currency || 'USD',
+      issueDate: today,
+      validUntil: valid,
+      surfaceM2: doc.surfaceM2 ?? undefined,
+      pricingMode: 'markup',
+      overheadPct: 0,
+      contingencyPct: 0,
+      profitPct: 0,
+      discountType: 'none',
+      discountValue: 0,
+      taxName: 'IVA',
+      taxRate: 16,
+      taxIncluded: false,
+      notes: `Importado desde ${doc.filename} (${doc.extractor})`,
+      terms: '50% de anticipo y 50% contra entrega.',
+      sections: Array.from(sectionsMap.entries()).map(([title, items]) => ({
+        id: uid('sec'),
+        title,
+        items,
+      })),
+    };
+    const saved = await api.saveBudget(draft);
+    setBudgets((prev) => [saved, ...prev]);
+    setActiveBudgetId(saved.id);
+    setView('budgets');
+  };
+
+  const handleInsertMemoryMatch = (match: MemoryMatch) => {
+    if (!activeBudget) return;
+    const hasComps = match.components && match.components.length > 0;
+    const newItem: LineItem = {
+      id: uid('item'),
+      code: match.code || 'RAG',
+      name: match.name,
+      description: match.description || `Referencia: ${match.sourceLabel}`,
+      uom: match.uom || 'unidad',
+      quantity: 1,
+      itemType: hasComps ? 'upa' : 'simple',
+      simpleUnitCost: hasComps ? 0 : (match.unitCost > 0 ? match.unitCost : match.unitPrice),
+      overrideRates: false,
+      components: hasComps ? match.components.map((c) => ({ ...c, id: uid('comp') })) : [],
+    };
+    const sections =
+      activeBudget.sections.length > 0
+        ? activeBudget.sections.map((sec, idx) =>
+            idx === 0 ? { ...sec, items: [...sec.items, newItem] } : sec
+          )
+        : [{ id: uid('sec'), title: '01. Alcance General', items: [newItem] }];
+    handleBudgetChange({ ...activeBudget, sections });
+    setView('budgets');
+    showToast(`"${match.name}" insertado en ${activeBudget.code}.`);
+  };
+
+  const handleExtractCatalogFromDoc = async (doc: ExtractedDoc): Promise<number> => {
+    const seen = new Set<string>();
+    let count = 0;
+    for (const it of doc.items) {
+      for (const comp of it.components || []) {
+        const key = `${comp.category}::${comp.name.toLowerCase()}::${comp.uom.toLowerCase()}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        await api.saveCatalogItem({
+          code: comp.code || `IMP-${count + 1}`,
+          name: comp.name,
+          category: comp.category,
+          domain: doc.domain || 'construction',
+          uom: comp.uom || 'unidad',
+          unitCost: comp.unitCost || 0,
+          supplier: doc.title,
+          notes: `Extraído de ${doc.filename}`,
+        });
+        count += 1;
+      }
+    }
+    await loadAll();
+    return count;
+  };
+
   if (previewTab && activeBudget) {
     return (
       <QuotePreview
@@ -284,7 +400,8 @@ export function App() {
     { id: 'budgets', label: 'Presupuestos', short: 'Presupuestos', count: budgets.length, icon: FileSpreadsheet },
     { id: 'templates', label: 'Plantillas APU', short: 'Plantillas', count: templates.length, icon: Layers },
     { id: 'catalog', label: 'Catálogo de insumos', short: 'Insumos', count: catalog.length, icon: BookOpen },
-    { id: 'converter', label: 'Conversiones', short: 'Conversiones', icon: Ruler },
+    { id: 'memory', label: 'Memoria RAG', short: 'Memoria', icon: Brain },
+    { id: 'converter', label: 'Conversiones', short: 'Unidades', icon: Ruler },
   ];
 
   const q = budgetQuery.trim().toLowerCase();
@@ -368,7 +485,7 @@ export function App() {
         aria-label="Secciones"
         className="fixed inset-x-0 bottom-0 z-30 border-t border-white/70 bg-white/85 pb-[env(safe-area-inset-bottom)] shadow-[0_-10px_30px_-18px_rgb(15_23_42/0.35)] backdrop-blur-xl backdrop-saturate-150 dark:border-slate-800 dark:bg-slate-900/90 md:hidden"
       >
-        <div className="mx-auto grid h-16 max-w-md grid-cols-4">
+        <div className="mx-auto grid h-16 max-w-lg grid-cols-5">
           {navItems.map(({ id, short, icon: Icon }) => {
             const active = view === id;
             return (
@@ -420,6 +537,13 @@ export function App() {
           </div>
         ) : view === 'converter' ? (
           <UnitConverter />
+        ) : view === 'memory' ? (
+          <HistoricalMemory
+            activeBudget={activeBudget}
+            onImportAsBudget={handleImportDocAsBudget}
+            onInsertMatchIntoBudget={handleInsertMemoryMatch}
+            onExtractCatalogFromDoc={handleExtractCatalogFromDoc}
+          />
         ) : view === 'catalog' ? (
           <CatalogManager
             items={catalog}

@@ -75,6 +75,39 @@ def init_db() -> None:
                 components_json TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS historical_docs (
+                id TEXT PRIMARY KEY,
+                filename TEXT NOT NULL,
+                source_type TEXT NOT NULL,
+                title TEXT NOT NULL,
+                client TEXT DEFAULT '',
+                domain TEXT DEFAULT 'general',
+                currency TEXT DEFAULT 'USD',
+                surface_m2 REAL,
+                grand_total REAL DEFAULT 0,
+                extractor TEXT DEFAULT '',
+                notes TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS historical_items (
+                id TEXT PRIMARY KEY,
+                doc_id TEXT NOT NULL,
+                section_title TEXT DEFAULT '',
+                code TEXT DEFAULT '',
+                name TEXT NOT NULL,
+                description TEXT DEFAULT '',
+                uom TEXT DEFAULT 'unidad',
+                quantity REAL DEFAULT 1,
+                unit_cost REAL DEFAULT 0,
+                unit_price REAL DEFAULT 0,
+                net_unit_price REAL,
+                line_total REAL DEFAULT 0,
+                components_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (doc_id) REFERENCES historical_docs(id) ON DELETE CASCADE
+            );
             """
         )
     seed_if_empty()
@@ -768,4 +801,161 @@ def save_template(tpl: Dict[str, Any]) -> Dict[str, Any]:
 def delete_template(tpl_id: str) -> bool:
     with get_conn() as conn:
         cur = conn.execute("DELETE FROM upa_templates WHERE id = ?", (tpl_id,))
+        return cur.rowcount > 0
+
+
+def list_historical_docs() -> List[Dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT d.*, COUNT(i.id) AS item_count
+            FROM historical_docs d
+            LEFT JOIN historical_items i ON i.doc_id = d.id
+            GROUP BY d.id
+            ORDER BY d.created_at DESC
+            """
+        ).fetchall()
+    return [
+        {
+            "id": r["id"],
+            "filename": r["filename"],
+            "sourceType": r["source_type"],
+            "title": r["title"],
+            "client": r["client"],
+            "domain": r["domain"],
+            "currency": r["currency"],
+            "surfaceM2": r["surface_m2"],
+            "grandTotal": r["grand_total"],
+            "extractor": r["extractor"],
+            "notes": r["notes"],
+            "createdAt": r["created_at"],
+            "itemCount": r["item_count"],
+        }
+        for r in rows
+    ]
+
+
+def list_historical_items() -> List[Dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT i.*, d.filename AS doc_filename, d.title AS doc_title, d.client AS doc_client, d.currency AS doc_currency
+            FROM historical_items i
+            JOIN historical_docs d ON d.id = i.doc_id
+            ORDER BY i.created_at DESC
+            """
+        ).fetchall()
+    return [
+        {
+            "id": r["id"],
+            "docId": r["doc_id"],
+            "docFilename": r["doc_filename"],
+            "docTitle": r["doc_title"],
+            "client": r["doc_client"],
+            "currency": r["doc_currency"],
+            "sectionTitle": r["section_title"],
+            "code": r["code"],
+            "name": r["name"],
+            "description": r["description"],
+            "uom": r["uom"],
+            "quantity": r["quantity"],
+            "unitCost": r["unit_cost"],
+            "unitPrice": r["unit_price"],
+            "netUnitPrice": r["net_unit_price"],
+            "lineTotal": r["line_total"],
+            "components": json.loads(r["components_json"]),
+            "createdAt": r["created_at"],
+        }
+        for r in rows
+    ]
+
+
+def save_historical_doc(doc: Dict[str, Any]) -> Dict[str, Any]:
+    now = utc_now()
+    doc_id = doc.get("id") or f"hdoc-{uuid.uuid4().hex[:8]}"
+    items = doc.get("items") or []
+    grand_total = float(doc.get("grandTotal") or sum(float(it.get("lineTotal") or 0) for it in items))
+    saved_doc = {
+        "id": doc_id,
+        "filename": doc.get("filename") or "documento",
+        "sourceType": doc.get("sourceType") or "xlsx",
+        "title": doc.get("title") or "Documento histórico",
+        "client": doc.get("client") or "",
+        "domain": doc.get("domain") or "general",
+        "currency": doc.get("currency") or "USD",
+        "surfaceM2": float(doc["surfaceM2"]) if doc.get("surfaceM2") not in (None, "") else None,
+        "grandTotal": round(grand_total, 2),
+        "extractor": doc.get("extractor") or "",
+        "notes": doc.get("notes") or "",
+        "createdAt": now,
+        "itemCount": len(items),
+    }
+    with get_conn() as conn:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute(
+            """
+            INSERT INTO historical_docs (id, filename, source_type, title, client, domain, currency, surface_m2, grand_total, extractor, notes, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                filename=excluded.filename,
+                source_type=excluded.source_type,
+                title=excluded.title,
+                client=excluded.client,
+                domain=excluded.domain,
+                currency=excluded.currency,
+                surface_m2=excluded.surface_m2,
+                grand_total=excluded.grand_total,
+                extractor=excluded.extractor,
+                notes=excluded.notes
+            """,
+            (
+                saved_doc["id"],
+                saved_doc["filename"],
+                saved_doc["sourceType"],
+                saved_doc["title"],
+                saved_doc["client"],
+                saved_doc["domain"],
+                saved_doc["currency"],
+                saved_doc["surfaceM2"],
+                saved_doc["grandTotal"],
+                saved_doc["extractor"],
+                saved_doc["notes"],
+                now,
+            ),
+        )
+        conn.execute("DELETE FROM historical_items WHERE doc_id = ?", (doc_id,))
+        for idx, it in enumerate(items):
+            item_id = it.get("id") or f"hitem-{uuid.uuid4().hex[:8]}-{idx}"
+            conn.execute(
+                """
+                INSERT INTO historical_items (
+                    id, doc_id, section_title, code, name, description, uom,
+                    quantity, unit_cost, unit_price, net_unit_price, line_total, components_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    item_id,
+                    doc_id,
+                    it.get("sectionTitle") or "01. Partidas",
+                    it.get("code") or "",
+                    it.get("name") or "Partida sin nombre",
+                    it.get("description") or "",
+                    it.get("uom") or "unidad",
+                    float(it.get("quantity") or 1),
+                    float(it.get("unitCost") or 0),
+                    float(it.get("unitPrice") or 0),
+                    float(it["netUnitPrice"]) if it.get("netUnitPrice") not in (None, "") else None,
+                    float(it.get("lineTotal") or 0),
+                    json.dumps(it.get("components") or []),
+                    now,
+                ),
+            )
+    return saved_doc
+
+
+def delete_historical_doc(doc_id: str) -> bool:
+    with get_conn() as conn:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("DELETE FROM historical_items WHERE doc_id = ?", (doc_id,))
+        cur = conn.execute("DELETE FROM historical_docs WHERE id = ?", (doc_id,))
         return cur.rowcount > 0

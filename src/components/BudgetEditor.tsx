@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   BookmarkCheck,
+  Brain,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -32,10 +33,12 @@ import type {
   DiscountType,
   DomainType,
   LineItem,
+  MemoryMatch,
   PricingMode,
   UpaTemplate,
 } from '../types/budget';
 import { QuoteIndicators } from './QuoteIndicators';
+import { RagAssistModal } from './RagAssistModal';
 import { UpaDrawer } from './UpaDrawer';
 
 interface BudgetEditorProps {
@@ -82,6 +85,12 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
   const [templateTargetSection, setTemplateTargetSection] = useState<string | null>(null);
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
   const [activeUpaRef, setActiveUpaRef] = useState<{ sectionId: string; itemId: string } | null>(null);
+  const [ragTarget, setRagTarget] = useState<{
+    sectionId: string;
+    itemId?: string;
+    initialQuery: string;
+    uom?: string;
+  } | null>(null);
 
   const computed: ComputedBudget = useMemo(() => computeBudget(budget), [budget]);
   const s = computed.summary;
@@ -254,8 +263,71 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
     />
   );
 
+  const applyMemoryToTarget = (match: MemoryMatch) => {
+    if (!ragTarget) return;
+    if (ragTarget.itemId) {
+      updateSection(ragTarget.sectionId, (sec) => ({
+        ...sec,
+        items: sec.items.map((it) => {
+          if (it.id !== ragTarget.itemId) return it;
+          if (match.components && match.components.length > 0) {
+            return {
+              ...it,
+              itemType: 'upa',
+              uom: match.uom || it.uom,
+              components: match.components.map((c) => ({ ...c, id: uid('comp') })),
+            };
+          }
+          return {
+            ...it,
+            itemType: 'simple',
+            uom: match.uom || it.uom,
+            simpleUnitCost: match.unitCost > 0 ? match.unitCost : match.unitPrice,
+          };
+        }),
+      }));
+    } else {
+      insertMemoryItemIntoSection(ragTarget.sectionId, match);
+    }
+    setRagTarget(null);
+  };
+
+  const insertMemoryItemIntoSection = (secId: string, match: MemoryMatch) => {
+    const hasComps = match.components && match.components.length > 0;
+    const newItem: LineItem = {
+      id: uid('item'),
+      code: match.code || `HIS-${Math.floor(100 + Math.random() * 899)}`,
+      name: match.name,
+      description: match.description || `Referencia: ${match.sourceLabel}`,
+      uom: match.uom || 'unidad',
+      quantity: 1,
+      itemType: hasComps ? 'upa' : 'simple',
+      simpleUnitCost: hasComps ? 0 : (match.unitCost > 0 ? match.unitCost : match.unitPrice),
+      overrideRates: false,
+      components: hasComps ? match.components.map((c) => ({ ...c, id: uid('comp') })) : [],
+    };
+    updateSection(secId, (sec) => ({ ...sec, items: [...sec.items, newItem] }));
+    setRagTarget(null);
+  };
+
   const itemActions = (secId: string, rawItem: LineItem) => (
     <>
+      <button
+        type="button"
+        onClick={() =>
+          setRagTarget({
+            sectionId: secId,
+            itemId: rawItem.id,
+            initialQuery: rawItem.name,
+            uom: rawItem.uom,
+          })
+        }
+        className="icon-btn hover:bg-violet-50 hover:text-violet-700"
+        title="Buscar referencia en memoria histórica (RAG)"
+        aria-label="Buscar referencia en memoria histórica"
+      >
+        <Brain className="h-4 w-4" />
+      </button>
       <button
         type="button"
         onClick={() => setActiveUpaRef({ sectionId: secId, itemId: rawItem.id })}
@@ -370,6 +442,21 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
             <Layers className="h-3.5 w-3.5" />
             Hojas APU
           </button>
+          {budget.sections[0] && (
+            <button
+              type="button"
+              onClick={() =>
+                setRagTarget({
+                  sectionId: budget.sections[0].id,
+                  initialQuery: '',
+                })
+              }
+              className="btn btn-soft btn-sm"
+            >
+              <Brain className="h-3.5 w-3.5 text-violet-600" />
+              Histórico RAG
+            </button>
+          )}
 
           <div className="relative">
             <button
@@ -986,6 +1073,23 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
           onChange={(updated) => updateLineItem(activeUpaRef.sectionId, activeUpaRef.itemId, updated)}
           onSaveAsTemplate={(it) => onSaveAsTemplate(it)}
           onClose={() => setActiveUpaRef(null)}
+        />
+      )}
+
+      {/* Asistente RAG sobre Memoria Histórica */}
+      {ragTarget && (
+        <RagAssistModal
+          initialQuery={ragTarget.initialQuery}
+          targetUom={ragTarget.uom}
+          currency={cur}
+          title={
+            ragTarget.itemId
+              ? 'Sugerencias del histórico para esta partida'
+              : 'Insertar desde memoria histórica (RAG)'
+          }
+          onApplyPrice={ragTarget.itemId ? applyMemoryToTarget : undefined}
+          onInsertItem={(match) => insertMemoryItemIntoSection(ragTarget.sectionId, match)}
+          onClose={() => setRagTarget(null)}
         />
       )}
     </div>

@@ -201,3 +201,83 @@ export interface CompanyProfile {
   phone: string;
   taxId: string;
 }
+
+export interface ExtractedItem {
+  id?: string;
+  sectionTitle: string;
+  code: string;
+  name: string;
+  description: string;
+  uom: string;
+  quantity: number;
+  unitCost: number;
+  unitPrice: number;
+  netUnitPrice?: number | null;
+  lineTotal: number;
+  components: UpaComponent[];
+}
+
+export interface ExtractedDoc {
+  id?: string;
+  filename: string;
+  sourceType: 'pdf' | 'xlsx' | 'csv';
+  extractor: string;
+  title: string;
+  client: string;
+  domain?: DomainType;
+  currency: string;
+  surfaceM2?: number | null;
+  grandTotal: number;
+  notes?: string;
+  items: ExtractedItem[];
+  rawPreviewLines?: string[];
+  warnings?: string[];
+}
+
+export interface HistoricalDoc {
+  id: string;
+  filename: string;
+  sourceType: 'pdf' | 'xlsx' | 'csv';
+  title: string;
+  client: string;
+  domain: DomainType;
+  currency: string;
+  surfaceM2?: number | null;
+  grandTotal: number;
+  extractor: string;
+  notes: string;
+  createdAt: string;
+  itemCount: number;
+}
+
+export interface MemoryMatch {
+  id: string;
+  sourceKind: 'historical' | 'budget' | 'template' | 'catalog';
+  sourceLabel: string;
+  docId: string;
+  date: string;
+  code: string;
+  name: string;
+  description: string;
+  uom: string;
+  quantity: number;
+  unitCost: number;
+  unitPrice: number;
+  currency: string;
+  components: UpaComponent[];
+  score: number;
+}
+
+export interface MemoryPriceStats {
+  count: number;
+  min: number;
+  avg: number;
+  median: number;
+  max: number;
+}
+
+export interface MemorySearchResponse {
+  results: MemoryMatch[];
+  priceStats: MemoryPriceStats | null;
+  corpusSize: number;
+}

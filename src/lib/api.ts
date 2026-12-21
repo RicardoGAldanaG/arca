@@ -1,4 +1,12 @@
-import type { Budget, CatalogResource, ComputedBudget, UpaTemplate } from '../types/budget';
+import type {
+  Budget,
+  CatalogResource,
+  ComputedBudget,
+  ExtractedDoc,
+  HistoricalDoc,
+  MemorySearchResponse,
+  UpaTemplate,
+} from '../types/budget';
 
 const API_BASE = '/api';
 
@@ -97,5 +105,34 @@ export const api = {
 
   exportXlsxUrl(budgetId: string): string {
     return `${API_BASE}/budgets/${encodeURIComponent(budgetId)}/export/xlsx`;
+  },
+
+  async listMemoryDocs(): Promise<{ docs: HistoricalDoc[]; geminiConfigured: boolean }> {
+    return request<{ docs: HistoricalDoc[]; geminiConfigured: boolean }>('/memory/docs');
+  },
+
+  async extractMemoryFile(filename: string, contentBase64: string): Promise<ExtractedDoc> {
+    return request<ExtractedDoc>('/memory/extract', {
+      method: 'POST',
+      body: JSON.stringify({ filename, contentBase64 }),
+    });
+  },
+
+  async saveMemoryDoc(doc: ExtractedDoc): Promise<HistoricalDoc> {
+    return request<HistoricalDoc>('/memory/docs', {
+      method: 'POST',
+      body: JSON.stringify(doc),
+    });
+  },
+
+  async deleteMemoryDoc(id: string): Promise<void> {
+    await request(`/memory/docs/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
+  async searchMemory(query: string, uom = '', limit = 20): Promise<MemorySearchResponse> {
+    return request<MemorySearchResponse>('/memory/search', {
+      method: 'POST',
+      body: JSON.stringify({ query, uom, limit }),
+    });
   },
 };
