@@ -72,9 +72,11 @@ def build_budget_xlsx(budget: Dict[str, Any]) -> bytes:
             "Costo Total Unit.",
             "Utilidad / Unit.",
             "Precio Unitario",
+            "Precio Unit. Neto",
             "Costo Total Partida",
             "Utilidad Total Partida",
-            "Importe / Subtotal",
+            "Importe Lista",
+            "Importe Neto",
         ],
     ]
 
@@ -117,9 +119,11 @@ def build_budget_xlsx(budget: Dict[str, Any]) -> bytes:
                     c["totalUnitCost"],
                     c["profitAmount"],
                     c["unitPrice"],
+                    c.get("netUnitPrice", c["unitPrice"]),
                     c["lineCostTotal"],
                     c["lineProfitTotal"],
                     c["lineSubtotal"],
+                    c.get("lineNetSubtotal", c["lineSubtotal"]),
                 ]
             )
             if item.get("itemType", "upa") == "upa":
@@ -163,22 +167,22 @@ def build_budget_xlsx(budget: Dict[str, Any]) -> bytes:
     quote_rows.extend(
         [
             [],
-            ["Resumen Financiero", "", "", "", "", "", "", "", "", "", "", "", "Monto", currency],
-            ["Total Materiales Directos", "", "", "", "", "", "", "", "", "", "", "", summary["directMaterials"]],
-            ["Total Mano de Obra Directa", "", "", "", "", "", "", "", "", "", "", "", summary["directLabor"]],
-            ["Total Maquinaria y Equipos", "", "", "", "", "", "", "", "", "", "", "", summary["directEquipment"]],
-            ["Total Subcontratos / Otros", "", "", "", "", "", "", "", "", "", "", "", summary["directSubcontract"]],
-            ["Costo Directo Total", "", "", "", "", "", "", "", "", "", "", "", summary["directCostTotal"]],
-            ["Indirectos Totales", "", "", "", "", "", "", "", "", "", "", "", summary["overheadTotal"]],
-            ["Imprevistos Totales", "", "", "", "", "", "", "", "", "", "", "", summary["contingencyTotal"]],
-            ["Costo Total (Punto de Equilibrio)", "", "", "", "", "", "", "", "", "", "", "", summary["breakEvenCostTotal"]],
-            ["Subtotal Antes de Descuento", "", "", "", "", "", "", "", "", "", "", "", summary["subtotalBeforeDiscount"]],
-            ["Descuento", "", "", "", "", "", "", "", "", "", "", "", -summary["discountAmount"]],
-            ["Subtotal Neto", "", "", "", "", "", "", "", "", "", "", "", summary["netSubtotal"]],
-            [f"{computed.get('taxName', 'IVA')} ({computed.get('taxRate', 0)}%)", "", "", "", "", "", "", "", "", "", "", "", summary["taxAmount"]],
-            ["TOTAL GENERAL", "", "", "", "", "", "", "", "", "", "", "", summary["grandTotal"]],
-            ["Utilidad Neta", "", "", "", "", "", "", "", "", "", "", "", summary["netProfit"]],
-            ["Margen Bruto %", "", "", "", "", "", "", "", "", "", "", "", summary["grossMarginPct"]],
+            ["Resumen Financiero", "", "", "", "", "", "", "", "", "", "", "", "", "", "Monto", currency],
+            ["Total Materiales Directos", "", "", "", "", "", "", "", "", "", "", "", "", "", summary["directMaterials"]],
+            ["Total Mano de Obra Directa", "", "", "", "", "", "", "", "", "", "", "", "", "", summary["directLabor"]],
+            ["Total Maquinaria y Equipos", "", "", "", "", "", "", "", "", "", "", "", "", "", summary["directEquipment"]],
+            ["Total Subcontratos / Otros", "", "", "", "", "", "", "", "", "", "", "", "", "", summary["directSubcontract"]],
+            ["Costo Directo Total", "", "", "", "", "", "", "", "", "", "", "", "", "", summary["directCostTotal"]],
+            ["Indirectos Totales", "", "", "", "", "", "", "", "", "", "", "", "", "", summary["overheadTotal"]],
+            ["Imprevistos Totales", "", "", "", "", "", "", "", "", "", "", "", "", "", summary["contingencyTotal"]],
+            ["Costo Total (Punto de Equilibrio)", "", "", "", "", "", "", "", "", "", "", "", "", "", summary["breakEvenCostTotal"]],
+            ["Subtotal Antes de Descuento", "", "", "", "", "", "", "", "", "", "", "", "", "", summary["subtotalBeforeDiscount"]],
+            ["Descuento", "", "", "", "", "", "", "", "", "", "", "", "", "", -summary["discountAmount"]],
+            ["Subtotal Neto", "", "", "", "", "", "", "", "", "", "", "", "", "", summary["netSubtotal"]],
+            [f"{computed.get('taxName', 'IVA')} ({computed.get('taxRate', 0)}%)", "", "", "", "", "", "", "", "", "", "", "", "", "", summary["taxAmount"]],
+            ["TOTAL GENERAL", "", "", "", "", "", "", "", "", "", "", "", "", "", summary["grandTotal"]],
+            ["Utilidad Neta", "", "", "", "", "", "", "", "", "", "", "", "", "", summary["netProfit"]],
+            ["Margen Bruto %", "", "", "", "", "", "", "", "", "", "", "", "", "", summary["grossMarginPct"]],
         ]
     )
 

@@ -59,6 +59,9 @@ if ($Setup) {
 }
 
 Write-Host "1/4 Compilando la interfaz..." -ForegroundColor Cyan
+if (-not (Get-Command npm.cmd -ErrorAction SilentlyContinue) -and (Test-Path "$env:ProgramFiles\nodejs\npm.cmd")) {
+  $env:PATH = "$env:ProgramFiles\nodejs;" + $env:PATH
+}
 npm.cmd run build
 if ($LASTEXITCODE -ne 0) { throw "La compilación falló." }
 
@@ -88,7 +91,16 @@ if ($UploadDb) {
   # Copia consistente con la API de respaldo de SQLite: funciona aunque el servidor local la tenga abierta.
   $db = Join-Path $env:TEMP "arca-upload.db"
   if (Test-Path $db) { Remove-Item $db -Force }
-  py -3 (Join-Path $root "scripts\db_snapshot.py") $source $db
+  $pyCmd = (Get-Command python -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
+  if (-not $pyCmd) {
+    $candidate = Join-Path $env:LOCALAPPDATA "Programs\Python\Python313\python.exe"
+    if (Test-Path $candidate) { $pyCmd = $candidate }
+  }
+  if ($pyCmd) {
+    & $pyCmd (Join-Path $root "scripts\db_snapshot.py") $source $db
+  } else {
+    & py -3 (Join-Path $root "scripts\db_snapshot.py") $source $db
+  }
   if ($LASTEXITCODE -ne 0) { throw "No se pudo copiar la base de datos local." }
   gcloud.cmd compute scp $db "${Instance}:upa_budgets.db" --zone $Zone
   Remove-Item $db -Force

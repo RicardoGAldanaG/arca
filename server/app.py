@@ -8,6 +8,7 @@ import io
 import json
 import mimetypes
 import os
+import re
 import sys
 import time
 from http import HTTPStatus
@@ -53,9 +54,11 @@ def _budget_summary_csv(budget: Dict[str, Any]) -> str:
             "Costo Total Unit.",
             "Utilidad/Unit.",
             "Precio Unitario",
+            "Precio Unit. Neto",
             "Costo Total Partida",
             "Utilidad Total Partida",
-            "Importe / Subtotal",
+            "Importe Lista",
+            "Importe Neto",
         ]
     )
     for sec in computed.get("sections", []):
@@ -78,9 +81,11 @@ def _budget_summary_csv(budget: Dict[str, Any]) -> str:
                     c["totalUnitCost"],
                     c["profitAmount"],
                     c["unitPrice"],
+                    c.get("netUnitPrice", c["unitPrice"]),
                     c["lineCostTotal"],
                     c["lineProfitTotal"],
                     c["lineSubtotal"],
+                    c.get("lineNetSubtotal", c["lineSubtotal"]),
                 ]
             )
     return "\ufeff" + buf.getvalue()
@@ -197,6 +202,8 @@ class BudgetHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0") or 0)
         if length <= 0:
             return {}
+        if length > 10 * 1024 * 1024:
+            raise ValueError("Payload demasiado grande (máximo 10 MB)")
         raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8"))
 
@@ -238,7 +245,7 @@ class BudgetHandler(BaseHTTPRequestHandler):
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Budget not found"})
                     return
                 fmt = parts[4]
-                safe_code = (budget.get("code") or budget["id"]).replace(" ", "_")
+                safe_code = re.sub(r"[^A-Za-z0-9._-]", "_", str(budget.get("code") or budget["id"]))
                 if fmt == "csv":
                     mode = query.get("mode", ["summary"])[0]
                     csv_text = _budget_upa_csv(budget) if mode == "upa" else _budget_summary_csv(budget)

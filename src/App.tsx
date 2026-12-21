@@ -3,9 +3,11 @@ import {
   BookOpen,
   FileSpreadsheet,
   Layers,
+  Moon,
   Plus,
   Ruler,
   Search,
+  Sun,
   Trash2,
 } from 'lucide-react';
 import { ArcaMark, ArcaWordmark } from './components/ArcaMark';
@@ -35,6 +37,7 @@ const DEFAULT_COMPANY: CompanyProfile = {
 };
 
 const COMPANY_KEY = 'arca_company_es';
+const THEME_KEY = 'arca_theme';
 
 const DOMAIN_LABELS: Record<DomainType, string> = {
   construction: 'Construcción',
@@ -58,6 +61,26 @@ export function App() {
   const [previewTab, setPreviewTab] = useState<'quote' | 'upa' | 'explosion' | null>(null);
   const [toast, setToast] = useState('');
   const [budgetQuery, setBudgetQuery] = useState('');
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    try {
+      const saved = localStorage.getItem(THEME_KEY);
+      if (saved === 'dark' || saved === 'light') return saved;
+      return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      /* localStorage no disponible */
+    }
+  }, [theme]);
+
+  const toggleTheme = () => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
 
   const [company, setCompany] = useState<CompanyProfile>(() => {
     try {
@@ -272,9 +295,9 @@ export function App() {
     : budgets;
 
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-900">
+    <div className="min-h-screen bg-slate-100 text-slate-900 dark:bg-transparent dark:text-slate-100">
       {/* Franja superior */}
-      <div className="bg-slate-900 text-slate-400">
+      <div className="bg-slate-900 text-slate-400 dark:border-b dark:border-slate-800 dark:bg-slate-950">
         <div className="mx-auto flex h-9 max-w-[1440px] items-center justify-between px-5 text-xs sm:px-8">
           <span className="truncate">Presupuestos · Análisis de Precios Unitarios (APU) · Cotizaciones</span>
           <span className="hidden items-center gap-1.5 sm:inline-flex">
@@ -285,11 +308,11 @@ export function App() {
       </div>
 
       {/* Barra de navegación */}
-      <header className="sticky top-0 z-30 border-b border-white/60 bg-white/75 shadow-[0_8px_24px_-16px_rgb(15_23_42/0.25)] backdrop-blur-xl backdrop-saturate-150">
-        <div className="mx-auto flex h-16 max-w-[1440px] items-center gap-6 px-5 sm:px-8">
+      <header className="sticky top-0 z-30 border-b border-white/60 bg-white/75 shadow-[0_8px_24px_-16px_rgb(15_23_42/0.25)] backdrop-blur-xl backdrop-saturate-150 dark:border-slate-800/80 dark:bg-slate-900/80">
+        <div className="mx-auto flex h-16 max-w-[1440px] items-center gap-4 px-5 sm:gap-6 sm:px-8">
           <button type="button" onClick={() => setView('budgets')} className="flex shrink-0 items-center gap-2.5">
             <ArcaMark />
-            <ArcaWordmark className="text-[20px] text-slate-900 sm:text-[22px]" />
+            <ArcaWordmark className="text-[20px] text-slate-900 dark:text-white sm:text-[22px]" />
           </button>
 
           {/* En pantallas chicas la navegación pasa a la barra inferior */}
@@ -304,7 +327,9 @@ export function App() {
                   aria-current={active ? 'page' : undefined}
                   aria-label={label}
                   className={`relative inline-flex shrink-0 items-center gap-2 px-2 text-sm font-medium transition ${
-                    active ? 'text-slate-900' : 'text-slate-500 hover:text-slate-900'
+                    active
+                      ? 'text-slate-900 dark:text-white'
+                      : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                   }`}
                 >
                   <span>{label}</span>
@@ -320,17 +345,28 @@ export function App() {
           </nav>
 
           <div className="flex-1 md:hidden" />
-          <button type="button" onClick={createNewBudget} className="btn btn-accent" aria-label="Nuevo presupuesto">
-            <Plus className="h-4 w-4" />
-            <span className="hidden sm:inline">Nuevo presupuesto</span>
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="btn btn-soft h-10 w-10 px-0"
+              aria-label={theme === 'dark' ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'}
+              title={theme === 'dark' ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'}
+            >
+              {theme === 'dark' ? <Sun className="h-4 w-4 text-amber-300" /> : <Moon className="h-4 w-4" />}
+            </button>
+            <button type="button" onClick={createNewBudget} className="btn btn-accent" aria-label="Nuevo presupuesto">
+              <Plus className="h-4 w-4" />
+              <span className="hidden sm:inline">Nuevo presupuesto</span>
+            </button>
+          </div>
         </div>
       </header>
 
       {/* Barra de navegación inferior (celular y tableta chica) */}
       <nav
         aria-label="Secciones"
-        className="fixed inset-x-0 bottom-0 z-30 border-t border-white/70 bg-white/85 pb-[env(safe-area-inset-bottom)] shadow-[0_-10px_30px_-18px_rgb(15_23_42/0.35)] backdrop-blur-xl backdrop-saturate-150 md:hidden"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-white/70 bg-white/85 pb-[env(safe-area-inset-bottom)] shadow-[0_-10px_30px_-18px_rgb(15_23_42/0.35)] backdrop-blur-xl backdrop-saturate-150 dark:border-slate-800 dark:bg-slate-900/90 md:hidden"
       >
         <div className="mx-auto grid h-16 max-w-md grid-cols-4">
           {navItems.map(({ id, short, icon: Icon }) => {
@@ -342,12 +378,12 @@ export function App() {
                 onClick={() => setView(id)}
                 aria-current={active ? 'page' : undefined}
                 className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition ${
-                  active ? 'text-sky-600' : 'text-slate-500'
+                  active ? 'text-sky-600 dark:text-sky-400' : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
                 <span
                   className={`flex h-7 w-12 items-center justify-center rounded-full transition ${
-                    active ? 'bg-sky-100 shadow-[inset_0_1px_2px_rgb(2_132_199/0.15)]' : ''
+                    active ? 'bg-sky-100 shadow-[inset_0_1px_2px_rgb(2_132_199/0.15)] dark:bg-sky-500/20' : ''
                   }`}
                 >
                   <Icon className="h-[18px] w-[18px]" />
@@ -452,7 +488,7 @@ export function App() {
                       onClick={() => setActiveBudgetId(b.id)}
                       onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && setActiveBudgetId(b.id)}
                       className={`group card card-hover w-72 shrink-0 snap-start cursor-pointer p-5 xl:w-auto ${
-                        isActive ? 'ring-2 ring-sky-500 ring-offset-2 ring-offset-slate-100' : ''
+                        isActive ? 'ring-2 ring-sky-500 ring-offset-2 ring-offset-slate-100 dark:ring-offset-slate-950' : ''
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
