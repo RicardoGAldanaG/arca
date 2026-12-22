@@ -60,6 +60,8 @@ export interface LineItem {
   code: string;
   name: string;
   description: string;
+  /** De dónde salió el precio y otros apuntes de quien cotiza. No aparece en la cotización ni en el enlace del cliente. */
+  internalNote?: string;
   uom: string;
   quantity: number;
   itemType: 'upa' | 'simple';
@@ -145,6 +147,8 @@ export interface Budget {
   taxRate: number;
   taxIncluded: boolean;
   notes: string;
+  /** Apuntes de quien cotiza. No aparecen en la cotización ni en el enlace del cliente. */
+  internalNotes?: string;
   terms: string;
   /** Redondeo de precios netos: 0 sin redondeo, 1 al peso, 10 a decenas, 50 a cincuentas. */
   priceRounding?: number;
@@ -164,6 +168,8 @@ export interface Budget {
   /** Correo y nombre de quien guardó por última vez (con inicio de sesión con Google). */
   updatedBy?: string;
   updatedByName?: string;
+  /** 'catalog' si el último cambio fue un precio que se actualizó desde el catálogo. */
+  updatedVia?: 'catalog';
   summary?: BudgetSummary;
 }
 
@@ -183,6 +189,13 @@ export interface CatalogResource {
   supplier: string;
   notes: string;
   updatedAt?: string;
+}
+
+/** Presupuesto que cambió de versión al llevarle un precio del catálogo. */
+export interface CatalogSync {
+  id: string;
+  from: string;
+  to: string;
 }
 
 export interface UpaTemplate {

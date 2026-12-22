@@ -166,6 +166,12 @@ class GoogleLoginTests(unittest.TestCase):
         self.assertIsNone(auth.read_session(old))
         self.assertEqual(auth.read_session(auth.issue_session("Jefa@Example.com")), "jefa@example.com")
 
+    def test_large_uploads_without_a_session_get_a_clean_401(self):
+        # La interfaz repite lo que recibió un 401 cuando la persona vuelve a entrar; con un error de red no podría.
+        for _ in range(8):
+            status, _, body = self._req("PUT", "/api/budgets/x", {"notes": "x" * 4_000_000})
+            self.assertEqual((status, body), (401, {"error": "auth_required"}))
+
     def test_server_password_is_ignored_in_google_mode(self):
         import base64
 

@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Brain,
+  ChartPie,
   FileSpreadsheet,
   Layers,
   Moon,
@@ -10,39 +11,38 @@ import {
   Search,
   Sun,
   Trash2,
+  Users,
 } from 'lucide-react';
 import { ArcaMark, ArcaWordmark } from './components/ArcaMark';
-import { BudgetEditor } from './components/BudgetEditor';
+import { AuditModal, type ItemRef } from './components/AuditModal';
+import { BudgetEditor, type BudgetDialog } from './components/BudgetEditor';
 import { CatalogManager } from './components/CatalogManager';
+import { ConflictDialog } from './components/ConflictDialog';
 import { HistoricalMemory } from './components/HistoricalMemory';
-import { QuotePreview } from './components/QuotePreview';
+import { Portfolio } from './components/Portfolio';
+import { QuotePreview, type QuoteTab } from './components/QuotePreview';
+import { RevisionsModal } from './components/RevisionsModal';
+import { ShareModal } from './components/ShareModal';
 import { TemplatesManager } from './components/TemplatesManager';
 import { UnitConverter } from './components/UnitConverter';
 import { UserMenu } from './components/UserMenu';
 import { api } from './lib/api';
 import { computeBudget, formatMoney, uid } from './lib/pricing';
+import { useBudgets } from './lib/useBudgets';
+import { useCompany } from './lib/useCompany';
 import type {
   Budget,
   CatalogResource,
-  CompanyProfile,
+  ComputedBudget,
   DomainType,
   ExtractedDoc,
   LineItem,
   MemoryMatch,
   UpaTemplate,
 } from './types/budget';
+import type { CatalogFix } from './types/audit';
 import type { AuthUser } from './types/auth';
 
-const DEFAULT_COMPANY: CompanyProfile = {
-  name: 'ARCA Ingeniería y Costos',
-  tagline: 'Análisis de Precios Unitarios, Presupuestos y Cotizaciones',
-  address: 'Av. Comercio 100, Piso 4',
-  email: 'cotizaciones@arca.ejemplo',
-  phone: '+52 (55) 1234-8900',
-  taxId: 'RFC-UFL260101',
-};
-
-const COMPANY_KEY = 'arca_company_es';
 const THEME_KEY = 'arca_theme';
 
 const DOMAIN_LABELS: Record<DomainType, string> = {
@@ -52,7 +52,42 @@ const DOMAIN_LABELS: Record<DomainType, string> = {
   general: 'General',
 };
 
-type NavView = 'budgets' | 'catalog' | 'templates' | 'memory' | 'converter';
+type NavView = 'budgets' | 'portfolio' | 'catalog' | 'templates' | 'memory' | 'converter';
+
+/** El presupuesto con el costo del catálogo en los insumos indicados. */
+function applyCatalogPrices(b: Budget, fixes: CatalogFix[]): Budget {
+  const listed = new Map(fixes.map((f) => [`${f.itemId} ${f.componentId}`, f.unitCost]));
+  return {
+    ...b,
+    sections: b.sections.map((sec) => ({
+      ...sec,
+      items: sec.items.map((item) => ({
+        ...item,
+        components: item.components.map((c) => ({ ...c, unitCost: listed.get(`${item.id} ${c.id}`) ?? c.unitCost })),
+      })),
+    })),
+  };
+}
+
+const messageOf = (err: unknown) => (err instanceof Error && err.message ? err.message : 'No se pudo completar.');
+
+/** El mismo contenido con identificadores nuevos, para guardarlo como otro presupuesto. */
+function copyOf(b: Budget, changes: Partial<Budget>): Budget {
+  return {
+    ...b,
+    id: '',
+    sections: b.sections.map((sec) => ({
+      ...sec,
+      id: uid('sec'),
+      items: sec.items.map((it) => ({
+        ...it,
+        id: uid('item'),
+        components: (it.components || []).map((c) => ({ ...c, id: uid('comp') })),
+      })),
+    })),
+    ...changes,
+  };
+}
 
 interface AppProps {
   /** Usuario con sesión de Google (null en uso local o con contraseña del servidor). */
@@ -66,20 +101,19 @@ function formatEditedBy(b: Budget): string {
   const date = b.updatedAt ? new Date(b.updatedAt) : null;
   const when =
     date && !Number.isNaN(date.getTime()) ? ` · ${date.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' })}` : '';
-  return `Editado por ${who.split(' ')[0]}${when}`;
+  return `${b.updatedVia === 'catalog' ? 'Precios actualizados' : 'Editado'} por ${who.split(' ')[0]}${when}`;
 }
 
 export function App({ user = null, onLogout }: AppProps = {}) {
   const [view, setView] = useState<NavView>('budgets');
-  const [budgets, setBudgets] = useState<Budget[]>([]);
   const [activeBudgetId, setActiveBudgetId] = useState<string | null>(null);
   const [catalog, setCatalog] = useState<CatalogResource[]>([]);
   const [templates, setTemplates] = useState<UpaTemplate[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [dirtyIds, setDirtyIds] = useState<Record<string, boolean>>({});
-  const [previewTab, setPreviewTab] = useState<'quote' | 'upa' | 'explosion' | null>(null);
+  const [preview, setPreview] = useState<{ budgetId: string; tab: QuoteTab; editCompany?: boolean } | null>(null);
+  const [dialog, setDialog] = useState<{ budgetId: string; kind: BudgetDialog } | null>(null);
+  const [itemToOpen, setItemToOpen] = useState<ItemRef | null>(null);
   const [toast, setToast] = useState('');
   const [budgetQuery, setBudgetQuery] = useState('');
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -103,35 +137,23 @@ export function App({ user = null, onLogout }: AppProps = {}) {
 
   const toggleTheme = () => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
 
-  const [company, setCompany] = useState<CompanyProfile>(() => {
-    try {
-      // Migra el perfil guardado con el nombre anterior de la app (UnitFlow).
-      const saved = localStorage.getItem(COMPANY_KEY) ?? localStorage.getItem('unitflow_company_es');
-      if (!saved) return DEFAULT_COMPANY;
-      const parsed = { ...DEFAULT_COMPANY, ...JSON.parse(saved) } as CompanyProfile;
-      if (parsed.name === 'UnitFlow Ingeniería y Costos') parsed.name = DEFAULT_COMPANY.name;
-      if (parsed.email === 'cotizaciones@unitflow.ejemplo') parsed.email = DEFAULT_COMPANY.email;
-      return parsed;
-    } catch {
-      return DEFAULT_COMPANY;
-    }
-  });
-
-  const showToast = (msg: string) => {
+  const toastTimer = useRef<number | undefined>(undefined);
+  const showToast = useCallback((msg: string) => {
+    window.clearTimeout(toastTimer.current);
     setToast(msg);
-    setTimeout(() => setToast(''), 3000);
-  };
+    toastTimer.current = window.setTimeout(() => setToast(''), Math.max(3000, msg.length * 70));
+  }, []);
 
+  const { company, sampleCompany, updateCompany, refreshCompany } = useCompany(showToast);
+  const store = useBudgets({ notify: showToast, activeId: activeBudgetId, me: user?.email });
+  const { budgets, dirty, remote, saving, conflictId, setConflictId, load: loadBudgets } = store;
+
+  /** Carga inicial y reintento: mientras tanto se ve «Cargando». Lo demás se actualiza sin quitar la pantalla. */
   const loadAll = useCallback(async () => {
     try {
       setLoading(true);
       setError('');
-      const [bList, catList, tplList] = await Promise.all([
-        api.listBudgets(),
-        api.listCatalog(),
-        api.listTemplates(),
-      ]);
-      setBudgets(bList);
+      const [bList, catList, tplList] = await Promise.all([loadBudgets(), api.listCatalog(), api.listTemplates()]);
       setCatalog(catList);
       setTemplates(tplList);
       setActiveBudgetId((prev) => prev || bList[0]?.id || null);
@@ -140,40 +162,54 @@ export function App({ user = null, onLogout }: AppProps = {}) {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadBudgets]);
 
   useEffect(() => {
     loadAll();
   }, [loadAll]);
 
+  // Cerrar o recargar la página con cambios sin guardar pide confirmación. En la vista previa no hay nada que guardar.
+  const unsaved = !user?.readOnly && Object.values(dirty).some(Boolean);
+  useEffect(() => {
+    if (!unsaved) return;
+    const ask = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', ask);
+    return () => window.removeEventListener('beforeunload', ask);
+  }, [unsaved]);
+
+  const logout = () => {
+    if (!unsaved || window.confirm('Tienes cambios sin guardar y se perderían. ¿Cerrar sesión de todos modos?')) onLogout?.();
+  };
+
+  // La sesión terminó y quien volvió a entrar es otra cuenta: lo pendiente se conserva, pero se guardaría a su nombre.
+  const account = useRef(user?.email);
+  useEffect(() => {
+    const before = account.current;
+    account.current = user?.email;
+    if (!before || !user || before === user.email) return;
+    showToast(
+      `Entraste con otra cuenta: ${user.email}.${unsaved ? ' Lo que quedó sin guardar sigue aquí; revísalo antes de guardarlo.' : ''}`
+    );
+  }, [user, unsaved, showToast]);
+
+  // Si alguien elimina el que estaba abierto, se muestra el primero de la lista.
   const activeBudget = useMemo(
-    () => budgets.find((b) => b.id === activeBudgetId) || null,
+    () => budgets.find((b) => b.id === activeBudgetId) ?? budgets[0] ?? null,
     [budgets, activeBudgetId]
   );
 
-  const handleUpdateCompany = (next: CompanyProfile) => {
-    setCompany(next);
-    localStorage.setItem(COMPANY_KEY, JSON.stringify(next));
-  };
-
-  const handleBudgetChange = (next: Budget) => {
-    setBudgets((prev) => prev.map((b) => (b.id === next.id ? next : b)));
-    setDirtyIds((prev) => ({ ...prev, [next.id]: true }));
-  };
+  const handleBudgetChange = store.edit;
 
   const handleSaveActiveBudget = async () => {
-    if (!activeBudget) return;
-    setSaving(true);
-    try {
-      const saved = await api.saveBudget(activeBudget);
-      setBudgets((prev) => prev.map((b) => (b.id === saved.id ? saved : b)));
-      setDirtyIds((prev) => ({ ...prev, [saved.id]: false }));
-      showToast('Presupuesto y análisis APU guardados.');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Error al guardar');
-    } finally {
-      setSaving(false);
-    }
+    if (activeBudget && (await store.save(activeBudget))) showToast('Presupuesto y análisis APU guardados.');
+  };
+
+  /** Guarda un presupuesto nuevo y lo abre. */
+  const openNewBudget = async (draft: Budget, message: string) => {
+    const saved = await store.create(draft);
+    setActiveBudgetId(saved.id);
+    setView('budgets');
+    showToast(message);
   };
 
   const createNewBudget = async () => {
@@ -211,45 +247,63 @@ export function App({ user = null, onLogout }: AppProps = {}) {
         },
       ],
     };
-    const saved = await api.saveBudget(draft);
-    setBudgets((prev) => [saved, ...prev]);
-    setActiveBudgetId(saved.id);
-    setView('budgets');
-    showToast('Nuevo presupuesto creado.');
+    await openNewBudget(draft, 'Nuevo presupuesto creado.').catch((err) => showToast(messageOf(err)));
   };
 
   const duplicateActiveBudget = async () => {
     if (!activeBudget) return;
-    const copy: Budget = {
-      ...activeBudget,
-      id: '',
-      code: `${activeBudget.code}-REV`,
-      title: `${activeBudget.title} (Copia)`,
-      status: 'draft',
-      sections: activeBudget.sections.map((sec) => ({
-        ...sec,
-        id: uid('sec'),
-        items: sec.items.map((it) => ({
-          ...it,
-          id: uid('item'),
-          components: (it.components || []).map((c) => ({ ...c, id: uid('comp') })),
-        })),
-      })),
-    };
-    const saved = await api.saveBudget(copy);
-    setBudgets((prev) => [saved, ...prev]);
-    setActiveBudgetId(saved.id);
-    showToast('Presupuesto duplicado.');
+    const { code, title } = activeBudget;
+    const copy = copyOf(activeBudget, { code: `${code}-REV`, title: `${title} (Copia)`, status: 'draft' });
+    await openNewBudget(copy, 'Presupuesto duplicado.').catch((err) => showToast(messageOf(err)));
   };
 
   const handleDeleteBudget = async (id: string) => {
-    await api.deleteBudget(id);
-    const remaining = budgets.filter((b) => b.id !== id);
-    setBudgets(remaining);
-    if (activeBudgetId === id) {
-      setActiveBudgetId(remaining[0]?.id || null);
+    try {
+      await api.deleteBudget(id);
+      store.remove(id);
+      showToast('Presupuesto eliminado.');
+    } catch (err) {
+      showToast(messageOf(err));
     }
-    showToast('Presupuesto eliminado.');
+  };
+
+  // Dos personas editaron lo mismo: qué hacer con la versión de cada una.
+  const mine = budgets.find((b) => b.id === conflictId);
+  const conflict = mine && conflictId && conflictId in remote ? { mine, theirs: remote[conflictId] } : null;
+
+  const replaceTheirs = async () => {
+    if (!conflict?.theirs) return;
+    const { theirs } = conflict;
+    if (await store.save(conflict.mine, theirs.updatedAt)) {
+      showToast(`Guardado. La versión de ${theirs.updatedByName || 'la otra persona'} quedó en Revisiones.`);
+    }
+  };
+
+  const takeTheirs = (theirs: ComputedBudget) => {
+    store.adopt(theirs);
+    setConflictId(null);
+  };
+
+  const saveMineApart = async () => {
+    if (!conflict?.theirs) return;
+    const { mine: own, theirs } = conflict;
+    const title = `${own.title} (mi versión)`;
+    try {
+      await openNewBudget(copyOf(own, { code: `${own.code}-B`, title }), `Tu versión quedó aparte: «${title}».`);
+      takeTheirs(theirs);
+    } catch (err) {
+      showToast(messageOf(err));
+    }
+  };
+
+  const saveDeletedAgain = async () => {
+    if (!conflict) return;
+    try {
+      await openNewBudget(conflict.mine, 'Presupuesto guardado de nuevo.');
+      setConflictId(null);
+    } catch (err) {
+      showToast(messageOf(err));
+    }
   };
 
   const handleSaveAsTemplate = async (item: LineItem) => {
@@ -336,7 +390,8 @@ export function App({ user = null, onLogout }: AppProps = {}) {
       taxName: 'IVA',
       taxRate: 16,
       taxIncluded: false,
-      notes: `Importado desde ${doc.filename} (${doc.extractor})`,
+      notes: '',
+      internalNotes: `Importado desde ${doc.filename} (${doc.extractor})`,
       terms: '50% de anticipo y 50% contra entrega.',
       sections: Array.from(sectionsMap.entries()).map(([title, items]) => ({
         id: uid('sec'),
@@ -344,10 +399,7 @@ export function App({ user = null, onLogout }: AppProps = {}) {
         items,
       })),
     };
-    const saved = await api.saveBudget(draft);
-    setBudgets((prev) => [saved, ...prev]);
-    setActiveBudgetId(saved.id);
-    setView('budgets');
+    await openNewBudget(draft, 'Presupuesto importado.');
   };
 
   const handleInsertMemoryMatch = (match: MemoryMatch) => {
@@ -357,7 +409,8 @@ export function App({ user = null, onLogout }: AppProps = {}) {
       id: uid('item'),
       code: match.code || 'RAG',
       name: match.name,
-      description: match.description || `Referencia: ${match.sourceLabel}`,
+      description: match.description || '',
+      internalNote: `Referencia: ${match.sourceLabel}`,
       uom: match.uom || 'unidad',
       quantity: 1,
       itemType: hasComps ? 'upa' : 'simple',
@@ -397,24 +450,98 @@ export function App({ user = null, onLogout }: AppProps = {}) {
         count += 1;
       }
     }
-    await loadAll();
+    setCatalog(await api.listCatalog());
     return count;
   };
 
-  if (previewTab && activeBudget) {
+  const openDialog = (kind: BudgetDialog) => {
+    if (!activeBudget) return;
+    if (kind === 'share') refreshCompany();
+    setDialog({ budgetId: activeBudget.id, kind });
+  };
+
+  const openBudget = dialog && activeBudget?.id === dialog.budgetId ? activeBudget : null;
+  const openComputed = useMemo(() => openBudget && computeBudget(openBudget), [openBudget]);
+  const dialogProps = openBudget && openComputed && {
+    budget: openComputed,
+    dirty: Boolean(dirty[openBudget.id]),
+    onSave: () => store.save(openBudget),
+    reconcile: (err: unknown) => store.reconcile(openBudget.id, err),
+    onClose: () => setDialog(null),
+  };
+
+  const overlays = (
+    <>
+      {conflict ? (
+        <ConflictDialog
+          mine={conflict.mine}
+          theirs={conflict.theirs}
+          busy={saving}
+          onReplace={replaceTheirs}
+          onSaveCopy={saveMineApart}
+          onTakeTheirs={() => conflict.theirs && takeTheirs(conflict.theirs)}
+          onSaveAgain={saveDeletedAgain}
+          onDiscard={() => {
+            store.remove(conflict.mine.id);
+            setConflictId(null);
+          }}
+          onClose={() => setConflictId(null)}
+        />
+      ) : dialogProps && dialog?.kind === 'revisions' ? (
+        <RevisionsModal {...dialogProps} onRestored={store.adopt} />
+      ) : openBudget && dialogProps && dialog?.kind === 'audit' ? (
+        <AuditModal
+          {...dialogProps}
+          onOpenItem={(item) => {
+            setDialog(null);
+            setItemToOpen(item);
+          }}
+          onUseCatalogPrices={(fixes) => store.edit(applyCatalogPrices(openBudget, fixes))}
+        />
+      ) : dialogProps && dialog?.kind === 'share' ? (
+        <ShareModal
+          {...dialogProps}
+          company={company}
+          sampleCompany={sampleCompany}
+          onEditCompany={() => {
+            setPreview({ budgetId: dialogProps.budget.id, tab: 'quote', editCompany: true });
+            setDialog(null);
+          }}
+        />
+      ) : null}
+
+      {toast && (
+        <div
+          role="status"
+          className="no-print panel-dark fixed bottom-24 left-1/2 z-[60] w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-3xl px-5 py-3 text-center text-sm font-medium lg:bottom-6"
+        >
+          {toast}
+        </div>
+      )}
+    </>
+  );
+
+  if (preview && activeBudget?.id === preview.budgetId) {
     return (
-      <QuotePreview
-        budget={computeBudget(activeBudget)}
-        company={company}
-        onUpdateCompany={handleUpdateCompany}
-        initialTab={previewTab}
-        onClose={() => setPreviewTab(null)}
-      />
+      <>
+        <QuotePreview
+          key={String(preview.editCompany)}
+          budget={computeBudget(activeBudget)}
+          company={company}
+          onUpdateCompany={updateCompany}
+          initialTab={preview.tab}
+          editCompany={preview.editCompany}
+          onShare={() => openDialog('share')}
+          onClose={() => setPreview(null)}
+        />
+        {overlays}
+      </>
     );
   }
 
   const navItems: { id: NavView; label: string; short: string; count?: number; icon: typeof FileSpreadsheet }[] = [
-    { id: 'budgets', label: 'Presupuestos', short: 'Presupuestos', count: budgets.length, icon: FileSpreadsheet },
+    { id: 'budgets', label: 'Presupuestos', short: 'Proyectos', count: budgets.length, icon: FileSpreadsheet },
+    { id: 'portfolio', label: 'Cartera', short: 'Cartera', icon: ChartPie },
     { id: 'templates', label: 'Plantillas APU', short: 'Plantillas', count: templates.length, icon: Layers },
     { id: 'catalog', label: 'Catálogo de insumos', short: 'Insumos', count: catalog.length, icon: BookOpen },
     { id: 'memory', label: 'Memoria RAG', short: 'Memoria', icon: Brain },
@@ -429,7 +556,7 @@ export function App({ user = null, onLogout }: AppProps = {}) {
     : budgets;
 
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-900 dark:bg-transparent dark:text-slate-100">
+    <div className="min-h-screen bg-slate-100 text-slate-900 print:min-h-0 print:bg-white dark:bg-transparent dark:text-slate-100">
       {/* Franja superior */}
       <div className="bg-slate-900 text-slate-400 dark:border-b dark:border-slate-800 dark:bg-slate-950">
         <div className="mx-auto flex h-9 max-w-[1440px] items-center justify-between px-5 text-xs sm:px-8">
@@ -450,7 +577,7 @@ export function App({ user = null, onLogout }: AppProps = {}) {
           </button>
 
           {/* En celular y tableta la navegación pasa a la barra inferior */}
-          <nav className="hidden h-full min-w-0 flex-1 items-stretch justify-center gap-6 lg:flex">
+          <nav className="hidden h-full min-w-0 flex-1 items-stretch justify-center gap-4 lg:flex 2xl:gap-6">
             {navItems.map(({ id, label, short, count }) => {
               const active = view === id;
               return (
@@ -494,7 +621,7 @@ export function App({ user = null, onLogout }: AppProps = {}) {
               <Plus className="h-4 w-4" />
               <span className="hidden sm:inline lg:hidden xl:inline">Nuevo presupuesto</span>
             </button>
-            {user && onLogout && <UserMenu user={user} onLogout={onLogout} />}
+            {user && onLogout && <UserMenu key={user.email} user={user} onLogout={logout} />}
           </div>
         </div>
       </header>
@@ -504,7 +631,7 @@ export function App({ user = null, onLogout }: AppProps = {}) {
         aria-label="Secciones"
         className="fixed inset-x-0 bottom-0 z-30 border-t border-white/70 bg-white/85 pb-[env(safe-area-inset-bottom)] shadow-[0_-10px_30px_-18px_rgb(15_23_42/0.35)] backdrop-blur-xl backdrop-saturate-150 dark:border-slate-800 dark:bg-slate-900/90 lg:hidden"
       >
-        <div className="mx-auto grid h-16 max-w-lg grid-cols-5">
+        <div className="mx-auto grid h-16 max-w-lg grid-cols-6">
           {navItems.map(({ id, short, icon: Icon }) => {
             const active = view === id;
             return (
@@ -531,14 +658,7 @@ export function App({ user = null, onLogout }: AppProps = {}) {
         </div>
       </nav>
 
-      {toast && (
-        <div
-          role="status"
-          className="panel-dark fixed bottom-24 left-1/2 z-50 -translate-x-1/2 rounded-full px-5 py-3 text-sm font-medium lg:bottom-6"
-        >
-          {toast}
-        </div>
-      )}
+      {overlays}
 
       {/* Contenido principal */}
       <div className="mx-auto max-w-[1440px] px-4 pt-6 pb-28 sm:px-8 sm:pt-8 lg:pb-8">
@@ -556,6 +676,14 @@ export function App({ user = null, onLogout }: AppProps = {}) {
           </div>
         ) : view === 'converter' ? (
           <UnitConverter />
+        ) : view === 'portfolio' ? (
+          <Portfolio
+            budgets={budgets}
+            onOpen={(id) => {
+              setActiveBudgetId(id);
+              setView('budgets');
+            }}
+          />
         ) : view === 'memory' ? (
           <HistoricalMemory
             activeBudget={activeBudget}
@@ -567,8 +695,14 @@ export function App({ user = null, onLogout }: AppProps = {}) {
           <CatalogManager
             items={catalog}
             onSave={async (item) => {
-              await api.saveCatalogItem(item);
-              await loadAll();
+              const saved = await api.saveCatalogItem(item);
+              const synced = saved.syncedBudgets ?? [];
+              if (synced.length) {
+                store.applyCatalogPrice(saved, synced);
+                await loadBudgets();
+              }
+              setCatalog(await api.listCatalog());
+              return synced.length;
             }}
             onDelete={async (id) => {
               await api.deleteCatalogItem(id);
@@ -576,7 +710,7 @@ export function App({ user = null, onLogout }: AppProps = {}) {
             }}
             onImportCsv={async (csv) => {
               const res = await api.importCatalogCsv(csv);
-              await loadAll();
+              setCatalog(await api.listCatalog());
               return res.count;
             }}
           />
@@ -621,8 +755,7 @@ export function App({ user = null, onLogout }: AppProps = {}) {
               <div className="-mx-4 flex snap-x scroll-px-4 gap-3 overflow-x-auto px-4 pt-1 pb-2 sm:-mx-8 sm:scroll-px-8 sm:px-8 xl:mx-0 xl:block xl:max-h-[calc(100vh-13rem)] xl:space-y-3 xl:overflow-y-auto xl:px-0 xl:pb-0">
                 {visibleBudgets.map((b) => {
                   const comp = computeBudget(b);
-                  const isActive = b.id === activeBudgetId;
-                  const isDirty = Boolean(dirtyIds[b.id]);
+                  const isActive = b.id === activeBudget?.id;
                   return (
                     <div
                       key={b.id}
@@ -639,16 +772,26 @@ export function App({ user = null, onLogout }: AppProps = {}) {
                           {DOMAIN_LABELS[b.domain] || b.domain}
                         </span>
                         <div className="flex items-center gap-1">
-                          {isDirty && (
-                            <span className="chip bg-sky-50 text-sky-700" title="Cambios sin guardar">
-                              Sin guardar
+                          {b.id in remote ? (
+                            <span className="chip bg-amber-50 text-amber-700" title="Otra persona guardó cambios mientras lo editabas">
+                              Por revisar
                             </span>
+                          ) : (
+                            dirty[b.id] && (
+                              <span className="chip bg-sky-50 text-sky-700" title="Cambios sin guardar">
+                                Sin guardar
+                              </span>
+                            )
                           )}
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              if (window.confirm(`¿Eliminar "${b.title}"? Esta acción no se puede deshacer.`)) {
+                              if (
+                                window.confirm(
+                                  `¿Eliminar "${b.title}"? También se eliminan sus revisiones y sus enlaces para clientes. No se puede deshacer.`
+                                )
+                              ) {
                                 handleDeleteBudget(b.id);
                               }
                             }}
@@ -684,18 +827,38 @@ export function App({ user = null, onLogout }: AppProps = {}) {
 
             {/* Área principal de Presupuesto y APU */}
             <main className="min-w-0">
+              {activeBudget && activeBudget.id in remote && (
+                <div
+                  role="alert"
+                  className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-3xl bg-amber-50 px-5 py-4 text-sm text-amber-900"
+                >
+                  <span className="flex min-w-0 flex-1 basis-64 items-center gap-3">
+                    <Users className="h-4 w-4 shrink-0" />
+                    {remote[activeBudget.id]
+                      ? `${remote[activeBudget.id]?.updatedByName || 'Alguien más'} guardó cambios en este presupuesto mientras lo editas. Los tuyos siguen aquí, sin guardar.`
+                      : 'Alguien eliminó este presupuesto mientras lo editas. Lo tuyo sigue aquí, sin guardar.'}
+                  </span>
+                  <button type="button" onClick={() => setConflictId(activeBudget.id)} className="btn btn-primary btn-sm">
+                    Revisar
+                  </button>
+                </div>
+              )}
               {activeBudget ? (
                 <BudgetEditor
                   budget={activeBudget}
                   catalog={catalog}
                   templates={templates}
                   saving={saving}
-                  dirty={Boolean(dirtyIds[activeBudget.id])}
+                  dirty={Boolean(dirty[activeBudget.id])}
                   onChange={handleBudgetChange}
                   onSave={handleSaveActiveBudget}
-                  onOpenPreview={(tab) => setPreviewTab(tab)}
+                  onOpenPreview={(tab) => setPreview({ budgetId: activeBudget.id, tab })}
+                  onOpenDialog={openDialog}
+                  openItem={itemToOpen}
+                  onItemOpened={() => setItemToOpen(null)}
                   onSaveAsTemplate={handleSaveAsTemplate}
                   onDuplicateBudget={duplicateActiveBudget}
+                  onDownload={(url) => api.download(url).catch((err) => showToast(messageOf(err)))}
                 />
               ) : (
                 <div className="card p-16 text-center">

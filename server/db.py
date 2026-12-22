@@ -3,12 +3,13 @@
 from __future__ import annotations
 import json
 import os
+import re
 import sqlite3
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 # UPA_DB_PATH permite usar otra base de datos (p. ej. una temporal en los tests).
@@ -128,9 +129,108 @@ def init_db() -> None:
                 updated_at TEXT NOT NULL,
                 updated_by TEXT DEFAULT ''
             );
+
+            -- Versiones congeladas de un presupuesto, con sus totales ya calculados. reason: 'manual' (la pidió
+            -- alguien) o la que ARCA guarda sola: 'shared', 'before_restore' y 'overwritten'.
+            CREATE TABLE IF NOT EXISTS budget_revisions (
+                id TEXT PRIMARY KEY,
+                budget_id TEXT NOT NULL,
+                number INTEGER NOT NULL,
+                label TEXT NOT NULL DEFAULT '',
+                reason TEXT NOT NULL DEFAULT 'manual',
+                status TEXT NOT NULL DEFAULT 'draft',
+                currency TEXT NOT NULL DEFAULT 'USD',
+                grand_total REAL NOT NULL DEFAULT 0,
+                margin_pct REAL NOT NULL DEFAULT 0,
+                item_count INTEGER NOT NULL DEFAULT 0,
+                source_version TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                created_by TEXT NOT NULL DEFAULT '',
+                created_by_name TEXT NOT NULL DEFAULT '',
+                UNIQUE (budget_id, number)
+            );
+
+            -- Enlaces de solo lectura para clientes. Cada uno muestra una versión congelada: lo que se siga
+            -- editando no le aparece al cliente hasta que alguien actualiza el enlace.
+            CREATE TABLE IF NOT EXISTS quote_shares (
+                id TEXT PRIMARY KEY,
+                budget_id TEXT NOT NULL,
+                revision_id TEXT NOT NULL,
+                token TEXT NOT NULL UNIQUE,
+                label TEXT NOT NULL DEFAULT '',
+                company_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                created_by TEXT NOT NULL DEFAULT '',
+                created_by_name TEXT NOT NULL DEFAULT '',
+                expires_at TEXT NOT NULL,
+                revoked_at TEXT,
+                view_count INTEGER NOT NULL DEFAULT 0,
+                last_viewed_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_quote_shares_budget ON quote_shares (budget_id);
+
+            -- Revisiones de precios hechas con IA: cuestan saldo, así que se guarda el resultado.
+            CREATE TABLE IF NOT EXISTS budget_audits (
+                id TEXT PRIMARY KEY,
+                budget_id TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                created_by_name TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_budget_audits_budget ON budget_audits (budget_id);
             """
         )
+        _move_auto_notes(conn)
     seed_if_empty()
+
+
+# Textos que ARCA escribía sola en la descripción de una partida o en las notas del presupuesto para recordar de
+# dónde salió un precio. Nombran otros proyectos y clientes, y la cotización muestra esos dos campos.
+_AUTO_REFERENCE = re.compile(r"(?:^| · )((?:Precio de referencia|Referencia): .+|Sin precio: captura el costo\.)$")
+_AUTO_IMPORT = re.compile(r"^Importado desde .+ \(.+\)$")
+
+
+def split_auto_reference(text: str, doc_names: Set[str]) -> Tuple[str, str]:
+    """Separa lo que escribió una persona de la referencia automática: (descripción, nota interna)."""
+    kept, notes = [], []
+    for line in str(text or "").split("\n"):
+        match = _AUTO_REFERENCE.search(line)
+        if match:
+            label = match.group(1).removeprefix("Referencia: ")
+            # «Referencia: plano A-101» la pudo escribir una persona para el cliente: solo se mueve si nombra otro
+            # presupuesto, una plantilla, un insumo o un documento de la Memoria.
+            if label == match.group(1) or " · " in label or label in doc_names or re.search(r"\.(pdf|xlsx?|csv)$", label, re.I):
+                notes.append(match.group(1))
+                line = line[: match.start()]
+        kept.append(line)
+    return "\n".join(kept).strip(), " · ".join(notes)
+
+
+def _move_auto_notes(conn: sqlite3.Connection) -> None:
+    """Pasa esos textos a la nota interna en lo ya guardado. Corre una sola vez y no cuenta como edición de nadie."""
+    if conn.execute("SELECT 1 FROM seed_log WHERE id = 'notas-internas'").fetchone():
+        return
+    docs = conn.execute("SELECT filename AS name FROM historical_docs UNION SELECT title FROM historical_docs")
+    doc_names = {"Documento histórico"} | {r["name"] for r in docs}
+    for row in conn.execute("SELECT id, payload FROM budgets").fetchall():
+        budget = json.loads(row["payload"])
+        changed = False
+        for section in budget.get("sections", []):
+            for item in section.get("items", []):
+                description, note = split_auto_reference(item.get("description"), doc_names)
+                if note:
+                    item["description"], item["internalNote"] = description, note
+                    changed = True
+        lines = str(budget.get("notes") or "").split("\n")
+        imported = [line for line in lines if _AUTO_IMPORT.match(line.strip())]
+        if imported:
+            budget["notes"] = "\n".join(line for line in lines if line not in imported).strip()
+            budget["internalNotes"] = "\n".join(imported)
+            changed = True
+        if changed:
+            conn.execute("UPDATE budgets SET payload = ? WHERE id = ?", (json.dumps(budget), row["id"]))
+    conn.execute("INSERT INTO seed_log (id) VALUES ('notas-internas')")
 
 
 def _seed_catalog() -> List[Dict[str, Any]]:
@@ -619,9 +719,18 @@ def list_budgets() -> List[Dict[str, Any]]:
     return result
 
 
-def get_budget(budget_id: str) -> Optional[Dict[str, Any]]:
-    with get_conn() as conn:
-        row = conn.execute("SELECT payload, updated_at FROM budgets WHERE id = ?", (budget_id,)).fetchone()
+class VersionConflict(Exception):
+    """El presupuesto ya no es el que se tenía en pantalla: alguien guardó otra versión o lo eliminó.
+
+    ``current`` es lo que hay guardado ahora, o None si ya no existe."""
+
+    def __init__(self, current: Optional[Dict[str, Any]]):
+        super().__init__("El presupuesto cambió mientras se editaba.")
+        self.current = current
+
+
+def read_budget(conn: sqlite3.Connection, budget_id: str) -> Optional[Dict[str, Any]]:
+    row = conn.execute("SELECT payload, updated_at FROM budgets WHERE id = ?", (budget_id,)).fetchone()
     if not row:
         return None
     data = json.loads(row["payload"])
@@ -629,39 +738,83 @@ def get_budget(budget_id: str) -> Optional[Dict[str, Any]]:
     return data
 
 
-def save_budget(budget: Dict[str, Any]) -> Dict[str, Any]:
+def write_budget(conn: sqlite3.Connection, budget: Dict[str, Any]) -> Dict[str, Any]:
     now = utc_now()
     budget_id = budget.get("id") or f"bdg-{uuid.uuid4().hex[:8]}"
     budget["id"] = budget_id
     budget["updatedAt"] = now
-    with get_conn() as conn:
-        conn.execute(
-            """
-            INSERT INTO budgets (id, code, title, domain, status, payload, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                code=excluded.code,
-                title=excluded.title,
-                domain=excluded.domain,
-                status=excluded.status,
-                payload=excluded.payload,
-                updated_at=excluded.updated_at
-            """,
-            (
-                budget_id,
-                budget.get("code", "COT-NUEVA"),
-                budget.get("title", "Presupuesto sin título"),
-                budget.get("domain", "general"),
-                budget.get("status", "draft"),
-                json.dumps(budget),
-                now,
-            ),
-        )
+    conn.execute(
+        """
+        INSERT INTO budgets (id, code, title, domain, status, payload, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            code=excluded.code,
+            title=excluded.title,
+            domain=excluded.domain,
+            status=excluded.status,
+            payload=excluded.payload,
+            updated_at=excluded.updated_at
+        """,
+        (
+            budget_id,
+            budget.get("code", "COT-NUEVA"),
+            budget.get("title", "Presupuesto sin título"),
+            budget.get("domain", "general"),
+            budget.get("status", "draft"),
+            json.dumps(budget),
+            now,
+        ),
+    )
     return budget
 
 
-def delete_budget(budget_id: str) -> bool:
+@contextmanager
+def locked_budget(budget_id: str, base_version: Optional[str]) -> Iterator[Tuple[sqlite3.Connection, Dict[str, Any]]]:
+    """Abre una transacción sobre el presupuesto solo si sigue en la versión que se tenía en pantalla.
+
+    ``base_version`` es el ``updatedAt`` con el que se empezó a editar. Nadie más puede guardar entre la
+    comparación y el cambio; si la versión ya no coincide lanza VersionConflict y no se toca nada. Con eso, dos
+    personas que editan lo mismo no se pisan: la segunda recibe el aviso en vez de borrar lo de la primera."""
     with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        current = read_budget(conn, budget_id)
+        if current is None or not base_version or current["updatedAt"] != base_version:
+            raise VersionConflict(current)
+        yield conn, current
+
+
+def get_budget(budget_id: str) -> Optional[Dict[str, Any]]:
+    with get_conn() as conn:
+        return read_budget(conn, budget_id)
+
+
+def budget_versions() -> Dict[str, str]:
+    """Versión guardada de cada presupuesto. Es barata: la interfaz la consulta seguido para ver si algo cambió."""
+    with get_conn() as conn:
+        return {r["id"]: r["updated_at"] for r in conn.execute("SELECT id, updated_at FROM budgets")}
+
+
+def create_budget(budget: Dict[str, Any]) -> Dict[str, Any]:
+    """Guarda un presupuesto nuevo. Si ya hay uno con ese id no lo reemplaza: lanza VersionConflict."""
+    with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        existing = read_budget(conn, str(budget["id"])) if budget.get("id") else None
+        if existing:
+            raise VersionConflict(existing)
+        return write_budget(conn, budget)
+
+
+def save_budget(budget: Dict[str, Any]) -> Dict[str, Any]:
+    """Crea o reemplaza sin comparar versiones (datos de ejemplo y pruebas). La API usa create_budget y locked_budget."""
+    with get_conn() as conn:
+        return write_budget(conn, budget)
+
+
+def delete_budget(budget_id: str) -> bool:
+    """Elimina el presupuesto con sus versiones congeladas, sus enlaces para clientes y sus revisiones de precios."""
+    with get_conn() as conn:
+        for table in ("budget_revisions", "quote_shares", "budget_audits"):
+            conn.execute(f"DELETE FROM {table} WHERE budget_id = ?", (budget_id,))
         cur = conn.execute("DELETE FROM budgets WHERE id = ?", (budget_id,))
         return cur.rowcount > 0
 
@@ -686,7 +839,11 @@ def list_catalog() -> List[Dict[str, Any]]:
     ]
 
 
-def save_catalog_item(item: Dict[str, Any], sync_budgets: bool = False) -> Dict[str, Any]:
+def save_catalog_item(
+    item: Dict[str, Any], sync_budgets: bool = False, author: Optional[Dict[str, str]] = None
+) -> Dict[str, Any]:
+    """Guarda el insumo. Con sync_budgets lleva su precio a los presupuestos que lo usan y devuelve en
+    ``syncedBudgets`` de qué versión a cuál pasó cada uno, para que la interfaz no lo confunda con otra persona."""
     now = utc_now()
     item_id = item.get("id") or f"res-{uuid.uuid4().hex[:8]}"
     unit_cost = float(item.get("unitCost", 0) or 0)
@@ -732,24 +889,28 @@ def save_catalog_item(item: Dict[str, Any], sync_budgets: bool = False) -> Dict[
             ),
         )
         if sync_budgets:
-            rows = conn.execute("SELECT id, payload FROM budgets").fetchall()
+            linked = {"unitCost": unit_cost, "name": saved["name"], "uom": saved["uom"], "code": saved["code"]}
+            synced = []
+            rows = conn.execute("SELECT id, payload, updated_at FROM budgets").fetchall()
             for row in rows:
                 b = json.loads(row["payload"])
                 changed = False
                 for sec in b.get("sections", []):
                     for line in sec.get("items", []):
-                        for comp in line.get("components", []):
-                            if comp.get("catalogItemId") == item_id:
-                                comp["unitCost"] = unit_cost
-                                comp["name"] = saved["name"]
-                                comp["uom"] = saved["uom"]
-                                comp["code"] = saved["code"]
+                        for comp in line.get("components") or []:
+                            if comp.get("catalogItemId") == item_id and any(comp.get(k) != v for k, v in linked.items()):
+                                comp.update(linked)
                                 changed = True
                 if changed:
+                    b["updatedVia"] = "catalog"
+                    if author:
+                        b["updatedBy"], b["updatedByName"] = author.get("email", ""), author.get("name", "")
                     conn.execute(
                         "UPDATE budgets SET payload = ?, updated_at = ? WHERE id = ?",
                         (json.dumps(b), now, row["id"]),
                     )
+                    synced.append({"id": row["id"], "from": row["updated_at"], "to": now})
+            saved["syncedBudgets"] = synced
     return saved
 
 

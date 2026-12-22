@@ -224,8 +224,9 @@ def compute_budget(budget: Dict[str, Any]) -> Dict[str, Any]:
         tax_amount = taxable_base * (tax_rate / 100.0)
         grand_total = taxable_base + tax_amount
 
-    net_profit = net_subtotal - totals["breakEvenCostTotal"]
-    gross_margin_pct = (net_profit / net_subtotal * 100.0) if net_subtotal > 0 else 0.0
+    # Con impuestos incluidos, esa parte del precio se entera al fisco: no es utilidad.
+    net_profit = taxable_base - totals["breakEvenCostTotal"]
+    gross_margin_pct = (net_profit / taxable_base * 100.0) if taxable_base > 0 else 0.0
     markup_pct = (net_profit / totals["breakEvenCostTotal"] * 100.0) if totals["breakEvenCostTotal"] > 0 else 0.0
 
     return {

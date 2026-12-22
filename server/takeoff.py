@@ -14,7 +14,7 @@ import base64
 import binascii
 import json
 import math
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import gemini
 import materials
@@ -277,8 +277,28 @@ def attach_prices(
     catalog: List[Dict[str, Any]],
 ) -> None:
     """Agrega a cada partida hasta 4 referencias de la Memoria y cuál conviene usar (misma unidad, trabajo y material)."""
+    references = find_references(
+        items, historical_items=historical_items, budgets=budgets, templates=templates, catalog=catalog
+    )
+    for it, (slim, usable) in zip(items, references):
+        # Las que sirven van primero: así no las tapan otras parecidas de otro material.
+        order = usable + [i for i in range(len(slim)) if i not in usable]
+        it["candidates"] = [slim[i] for i in order[:PRICE_CANDIDATES]]
+        it["suggestedIndex"] = 0 if usable else None
+
+
+def find_references(
+    items: List[Dict[str, Any]],
+    *,
+    historical_items: List[Dict[str, Any]],
+    budgets: List[Dict[str, Any]],
+    templates: List[Dict[str, Any]],
+    catalog: List[Dict[str, Any]],
+) -> List[Tuple[List[Dict[str, Any]], List[int]]]:
+    """Por cada partida ({concept, uom, section}): lo parecido que hay en la Memoria y los índices de lo que sirve
+    para comparar su precio, lo mejor primero (misma unidad, trabajo y material)."""
     if not items:
-        return
+        return []
     corpus = (historical_items, budgets, templates, catalog)
     ranked = rag.search_many([(it["concept"], it["uom"]) for it in items], *corpus, limit=PRICE_POOL)
     # Nombres medidos como «Áreas cerradas (capa AREAS)» casi no coinciden: se reintenta agregando la sección.
@@ -296,17 +316,15 @@ def attach_prices(
         for i, found in zip(retry, again):
             if found and (not ranked[i] or found[0]["score"] > ranked[i][0]["score"]):
                 ranked[i] = found
+    out: List[Tuple[List[Dict[str, Any]], List[int]]] = []
     for it, found in zip(items, ranked):
         slim = [_slim_match(c) for c in found]
         for c in slim:
             c["material"] = materials.compare(it["concept"], c["name"], c["description"])
         section = str(it.get("section") or "")
         head = _heads(it["concept"]) or ([] if rag.normalize_text(section) in _GENERIC_SECTIONS else _heads(section))
-        usable = _usable(slim, it["uom"], head[0] if head else "")
-        # Las que sirven van primero: así no las tapan otras parecidas de otro material.
-        order = usable + [i for i in range(len(slim)) if i not in usable]
-        it["candidates"] = [slim[i] for i in order[:PRICE_CANDIDATES]]
-        it["suggestedIndex"] = 0 if usable else None
+        out.append((slim, _usable(slim, it["uom"], head[0] if head else "")))
+    return out
 
 
 def _heads(text: str, count: int = 1) -> List[str]:

@@ -1,25 +1,32 @@
-import React, { lazy, Suspense, useMemo, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import {
   BookmarkCheck,
   Brain,
+  Check,
   ChevronDown,
   ChevronRight,
+  ClipboardCheck,
   Copy,
   Download,
   DraftingCompass,
   FileSpreadsheet,
   FileText,
   FolderPlus,
+  History,
   Layers,
+  Link2,
   Plus,
   Printer,
   Save,
   Settings2,
   Trash2,
+  type LucideIcon,
 } from 'lucide-react';
 import { PREVIEW_MODE, api } from '../lib/api';
+import { formatDay } from '../lib/dates';
 import {
   CURRENCY_OPTIONS,
+  STATUS_META,
   UOM_OPTIONS,
   computeBudget,
   formatMoney,
@@ -38,12 +45,16 @@ import type {
   PricingMode,
   UpaTemplate,
 } from '../types/budget';
+import type { ItemRef } from './AuditModal';
 import { QuoteIndicators } from './QuoteIndicators';
 import { RagAssistModal } from './RagAssistModal';
 import { UpaDrawer } from './UpaDrawer';
 
 // Se descarga solo al abrir «Desde plano»: así el paquete principal no carga sus lectores ni textos.
 const PlanTakeoffModal = lazy(() => import('./PlanTakeoffModal').then((m) => ({ default: m.PlanTakeoffModal })));
+
+/** Ventana que se abre sobre el presupuesto. */
+export type BudgetDialog = 'revisions' | 'share' | 'audit';
 
 interface BudgetEditorProps {
   budget: Budget;
@@ -54,16 +65,27 @@ interface BudgetEditorProps {
   onChange: (next: Budget) => void;
   onSave: () => Promise<void>;
   onOpenPreview: (tab: 'quote' | 'upa' | 'explosion') => void;
+  onOpenDialog: (kind: BudgetDialog) => void;
+  /** Partida que hay que abrir, elegida en la auditoría. */
+  openItem: ItemRef | null;
+  onItemOpened: () => void;
   onSaveAsTemplate: (item: LineItem) => Promise<void>;
   onDuplicateBudget: () => void;
+  onDownload: (url: string) => void;
 }
 
-const STATUS_BADGE: Record<BudgetStatus, string> = {
-  draft: 'bg-slate-100 text-slate-700 border-transparent',
-  sent: 'bg-sky-50 text-sky-700 border-sky-200',
-  approved: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-  rejected: 'bg-rose-50 text-rose-700 border-rose-200',
-};
+interface EditorAction {
+  label: string;
+  /** Texto que cabe en el celular. */
+  short: string;
+  icon: LucideIcon;
+  tint?: string;
+  expanded?: boolean;
+  onClick: () => void;
+}
+
+const ACTION_LAYOUT =
+  'h-auto flex-col gap-1.5 rounded-2xl px-1 py-3 text-[11px] sm:h-8 sm:flex-row sm:gap-2 sm:rounded-full sm:px-3.5 sm:py-0 sm:text-xs';
 
 const DOMAIN_LABELS: Record<DomainType, string> = {
   construction: 'Construcción',
@@ -81,21 +103,31 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
   onChange,
   onSave,
   onOpenPreview,
+  onOpenDialog,
+  openItem,
+  onItemOpened,
   onSaveAsTemplate,
   onDuplicateBudget,
+  onDownload,
 }) => {
   const [showSettings, setShowSettings] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [showTakeoff, setShowTakeoff] = useState(false);
   const [templateTargetSection, setTemplateTargetSection] = useState<string | null>(null);
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
-  const [activeUpaRef, setActiveUpaRef] = useState<{ sectionId: string; itemId: string } | null>(null);
+  const [activeUpaRef, setActiveUpaRef] = useState<ItemRef | null>(null);
   const [ragTarget, setRagTarget] = useState<{
     sectionId: string;
     itemId?: string;
     initialQuery: string;
     uom?: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (!openItem) return;
+    setActiveUpaRef(openItem);
+    onItemOpened();
+  }, [openItem, onItemOpened]);
 
   const computed: ComputedBudget = useMemo(() => computeBudget(budget), [budget]);
   const s = computed.summary;
@@ -230,12 +262,12 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
       label: 'Costo total (equilibrio)',
       value: s.breakEvenCostTotal,
       tone: 'text-amber-700',
-      hint: `${s.itemCount} partidas`,
+      hint: s.itemCount === 1 ? '1 partida' : `${s.itemCount} partidas`,
     },
     {
       label: 'Utilidad neta',
       value: s.netProfit,
-      tone: 'text-emerald-600',
+      tone: s.netProfit < 0 ? 'text-rose-700' : 'text-emerald-600',
       hint: `${s.grossMarginPct}% margen · ${s.markupPct}% markup`,
     },
     {
@@ -243,9 +275,45 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
       value: s.netSubtotal,
       tone: 'text-slate-900',
       hint:
-        s.discountAmount > 0 ? `Tras descuento de ${formatMoney(s.discountAmount, cur)}` : 'Antes de impuestos',
+        s.discountAmount > 0
+          ? `Tras descuento de ${formatMoney(s.discountAmount, cur)}`
+          : budget.taxIncluded
+          ? 'Con impuestos incluidos'
+          : 'Antes de impuestos',
     },
   ];
+
+  const actions: EditorAction[] = [
+    {
+      label: 'Reglas y cliente',
+      short: 'Reglas',
+      icon: Settings2,
+      expanded: showSettings,
+      onClick: () => setShowSettings((v) => !v),
+    },
+    { label: 'Cotización / PDF', short: 'Cotización', icon: Printer, onClick: () => onOpenPreview('quote') },
+    { label: 'Compartir', short: 'Compartir', icon: Link2, tint: 'text-sky-600', onClick: () => onOpenDialog('share') },
+    { label: 'Revisiones', short: 'Revisiones', icon: History, tint: 'text-sky-600', onClick: () => onOpenDialog('revisions') },
+    { label: 'Auditar', short: 'Auditar', icon: ClipboardCheck, tint: 'text-sky-600', onClick: () => onOpenDialog('audit') },
+  ];
+  if (budget.sections[0]) {
+    actions.push({
+      label: 'Histórico',
+      short: 'Histórico',
+      icon: Brain,
+      tint: 'text-violet-600',
+      onClick: () => setRagTarget({ sectionId: budget.sections[0].id, initialQuery: '' }),
+    });
+  }
+  if (!PREVIEW_MODE) {
+    actions.push({
+      label: 'Desde plano',
+      short: 'Plano',
+      icon: DraftingCompass,
+      tint: 'text-sky-600',
+      onClick: () => setShowTakeoff(true),
+    });
+  }
 
   const confirmDeleteSection = (sec: BudgetSection) => {
     if (sec.items.length === 0 || window.confirm(`¿Eliminar "${sec.title}" y sus ${sec.items.length} partidas?`)) {
@@ -303,7 +371,8 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
       id: uid('item'),
       code: match.code || `HIS-${Math.floor(100 + Math.random() * 899)}`,
       name: match.name,
-      description: match.description || `Referencia: ${match.sourceLabel}`,
+      description: match.description || '',
+      internalNote: `Referencia: ${match.sourceLabel}`,
       uom: match.uom || 'unidad',
       quantity: 1,
       itemType: hasComps ? 'upa' : 'simple',
@@ -392,12 +461,13 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
                 value={budget.status}
                 onChange={(e) => updateBudgetField('status', e.target.value as BudgetStatus)}
                 aria-label="Estado"
-                className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-semibold focus:outline-none ${STATUS_BADGE[budget.status]}`}
+                className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-semibold focus:outline-none ${STATUS_META[budget.status].badge}`}
               >
-                <option value="draft">Borrador</option>
-                <option value="sent">Cotización enviada</option>
-                <option value="approved">Aprobada</option>
-                <option value="rejected">Rechazada</option>
+                {Object.entries(STATUS_META).map(([status, { label }]) => (
+                  <option key={status} value={status}>
+                    {label}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -414,77 +484,74 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
               <span className="font-medium text-slate-800">
                 {budget.clientCompany || budget.clientName || 'Sin asignar'}
               </span>
-              {budget.validUntil && <> · Válida hasta {budget.validUntil}</>}
+              {budget.validUntil && <> · Válida hasta {formatDay(budget.validUntil)}</>}
             </p>
           </div>
 
-          {/* Total destacado */}
-          <div className="panel-dark shrink-0 px-7 py-6 lg:min-w-72 lg:text-right">
-            <div className="text-xs font-medium text-sky-300">Total general</div>
-            <div className="num mt-1 text-3xl font-bold sm:text-4xl">{formatMoney(s.grandTotal, cur)}</div>
-            <div className="mt-1 text-xs text-slate-400">
-              Incluye {budget.taxName} {formatMoney(s.taxAmount, cur)}
+          {/* Total destacado y guardar */}
+          <div className="shrink-0 space-y-3 lg:min-w-72">
+            <div className="panel-dark px-7 py-6 lg:text-right">
+              <div className="text-xs font-medium text-sky-300">Total general</div>
+              <div className="num mt-1 text-3xl font-bold sm:text-4xl">{formatMoney(s.grandTotal, cur)}</div>
+              <div className="mt-1 text-xs text-slate-400">
+                Incluye {budget.taxName} {formatMoney(s.taxAmount, cur)}
+              </div>
             </div>
+            <button
+              type="button"
+              onClick={onSave}
+              disabled={saving || !dirty}
+              className={`btn w-full ${dirty ? 'btn-accent' : 'btn-soft'}`}
+            >
+              {dirty || saving ? <Save className="h-4 w-4" /> : <Check className="h-4 w-4" />}
+              {saving ? 'Guardando…' : dirty ? 'Guardar cambios' : 'Guardado'}
+            </button>
           </div>
         </div>
 
-        {/* Acciones */}
-        <div className="mt-6 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-6">
-          <button
-            type="button"
-            onClick={() => setShowSettings((v) => !v)}
-            aria-expanded={showSettings}
-            className={`btn btn-sm ${showSettings ? 'btn-primary' : 'btn-soft'}`}
-          >
-            <Settings2 className="h-3.5 w-3.5" />
-            Reglas y cliente
-          </button>
-          <button type="button" onClick={() => onOpenPreview('quote')} className="btn btn-soft btn-sm">
-            <Printer className="h-3.5 w-3.5" />
-            Cotización / PDF
-          </button>
-          <button type="button" onClick={() => onOpenPreview('upa')} className="btn btn-soft btn-sm">
-            <Layers className="h-3.5 w-3.5" />
-            Hojas APU
-          </button>
-          {budget.sections[0] && (
+        {/* Acciones: en el celular, icono arriba y cuatro por renglón */}
+        <div className="mt-6 grid grid-cols-4 gap-2 border-t border-slate-100 pt-6 sm:flex sm:flex-wrap sm:items-center">
+          {actions.map(({ label, short, icon: Icon, tint, onClick, expanded }) => (
             <button
+              key={label}
               type="button"
-              onClick={() =>
-                setRagTarget({
-                  sectionId: budget.sections[0].id,
-                  initialQuery: '',
-                })
-              }
-              className="btn btn-soft btn-sm"
+              onClick={onClick}
+              aria-expanded={expanded}
+              className={`btn ${expanded ? 'btn-primary' : 'btn-soft'} ${ACTION_LAYOUT}`}
             >
-              <Brain className="h-3.5 w-3.5 text-violet-600" />
-              Histórico RAG
+              <Icon className={`h-4 w-4 sm:h-3.5 sm:w-3.5 ${expanded ? '' : tint ?? ''}`} />
+              <span className="sm:hidden">{short}</span>
+              <span className="hidden sm:inline">{label}</span>
             </button>
-          )}
-          {!PREVIEW_MODE && (
-            <button type="button" onClick={() => setShowTakeoff(true)} className="btn btn-soft btn-sm">
-              <DraftingCompass className="h-3.5 w-3.5 text-sky-600" />
-              Desde plano
-            </button>
-          )}
+          ))}
 
           <div className="relative">
             <button
               type="button"
               onClick={() => setShowExportMenu((v) => !v)}
               aria-expanded={showExportMenu}
-              className="btn btn-soft btn-sm"
+              className={`btn btn-soft w-full ${ACTION_LAYOUT}`}
             >
-              <Download className="h-3.5 w-3.5" />
+              <Download className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
               Exportar
-              <ChevronDown className="h-3 w-3" />
+              <ChevronDown className="hidden h-3 w-3 sm:block" />
             </button>
             {showExportMenu && (
               <div
                 onMouseLeave={() => setShowExportMenu(false)}
-                className="card absolute left-0 z-20 mt-2 w-64 p-2 shadow-e3"
+                className="card absolute right-0 z-20 mt-2 w-64 p-2 shadow-e3 sm:right-auto sm:left-0"
               >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowExportMenu(false);
+                    onOpenPreview('upa');
+                  }}
+                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <Printer className="h-4 w-4 text-slate-500" />
+                  Hojas APU para imprimir
+                </button>
                 {[
                   { href: api.exportXlsxUrl(budget.id), icon: FileSpreadsheet, color: 'text-emerald-600', label: 'Libro de Excel (.xlsx)' },
                   { href: api.exportCsvUrl(budget.id, 'summary'), icon: FileText, color: 'text-sky-600', label: 'Resumen de presupuesto (.csv)' },
@@ -494,12 +561,9 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
                     key={label}
                     href={href}
                     onClick={(event) => {
+                      event.preventDefault();
                       setShowExportMenu(false);
-                      // En la vista previa la descarga necesita el token de la cuenta: se hace con fetch.
-                      if (PREVIEW_MODE) {
-                        event.preventDefault();
-                        api.download(href).catch((err) => console.error(err));
-                      }
+                      onDownload(href);
                     }}
                     className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                   >
@@ -522,16 +586,6 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
               </div>
             )}
           </div>
-
-          <button
-            type="button"
-            onClick={onSave}
-            disabled={saving || !dirty}
-            className={`btn btn-sm ml-auto ${dirty ? 'btn-accent' : 'btn-soft'}`}
-          >
-            <Save className="h-3.5 w-3.5" />
-            {saving ? 'Guardando…' : dirty ? 'Guardar cambios' : 'Guardado'}
-          </button>
         </div>
 
         {/* Panel de configuración */}
@@ -683,6 +737,18 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
                     />
                   </div>
                 ))}
+                <div className="col-span-2">
+                  <label htmlFor="internal-notes" className="label">
+                    Notas internas (el cliente no las ve)
+                  </label>
+                  <textarea
+                    id="internal-notes"
+                    rows={2}
+                    value={budget.internalNotes ?? ''}
+                    onChange={(e) => updateBudgetField('internalNotes', e.target.value)}
+                    className="field field-sm bg-white"
+                  />
+                </div>
               </div>
             </div>
           </div>

@@ -1,5 +1,6 @@
 import type {
   Budget,
+  BudgetStatus,
   ComponentCategory,
   ComputedBudget,
   ComputedBudgetSection,
@@ -77,6 +78,13 @@ export function roundMoney(value: number, decimals = 4): number {
   const factor = 10 ** decimals;
   return Math.round((Number(value || 0) + Number.EPSILON) * factor) / factor;
 }
+
+export const STATUS_META: Record<BudgetStatus, { label: string; short: string; badge: string }> = {
+  draft: { label: 'Borrador', short: 'Borrador', badge: 'bg-slate-100 text-slate-700 border-transparent' },
+  sent: { label: 'Cotización enviada', short: 'Enviada', badge: 'bg-sky-50 text-sky-700 border-sky-200' },
+  approved: { label: 'Aprobada', short: 'Aprobada', badge: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+  rejected: { label: 'Rechazada', short: 'Rechazada', badge: 'bg-rose-50 text-rose-700 border-rose-200' },
+};
 
 export function formatMoney(value: number, currency = 'USD', decimals = 2): string {
   try {
@@ -313,8 +321,9 @@ export function computeBudget(budget: Budget): ComputedBudget {
     grandTotal = taxableBase + taxAmount;
   }
 
-  const netProfit = netSubtotal - breakEvenCostTotal;
-  const grossMarginPct = netSubtotal > 0 ? (netProfit / netSubtotal) * 100 : 0;
+  // Con impuestos incluidos, esa parte del precio se entera al fisco: no es utilidad.
+  const netProfit = taxableBase - breakEvenCostTotal;
+  const grossMarginPct = taxableBase > 0 ? (netProfit / taxableBase) * 100 : 0;
   const markupPct = breakEvenCostTotal > 0 ? (netProfit / breakEvenCostTotal) * 100 : 0;
 
   return {

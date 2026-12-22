@@ -233,7 +233,8 @@ export const HistoricalMemory: React.FC<HistoricalMemoryProps> = ({
           <div>
             <h2 className="text-lg font-bold text-slate-900">1. Importar cotización o presupuesto histórico</h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Admite libros de Excel (`.xlsx`, incluyendo exportaciones de ARCA con desglose APU), `.csv` y `.pdf`.
+              Admite libros de Excel (`.xlsx`, incluyendo exportaciones de ARCA con desglose APU), `.csv` y `.pdf`. Los PDF se
+              envían a Gemini (Google) para leerlos; Excel y CSV se leen en el servidor de ARCA.
             </p>
           </div>
           <label className="btn btn-primary cursor-pointer">

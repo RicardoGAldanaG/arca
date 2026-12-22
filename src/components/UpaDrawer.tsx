@@ -231,6 +231,19 @@ export const UpaDrawer: React.FC<UpaDrawerProps> = ({
                 placeholder="Notas técnicas, normas o alcances incluidos en este precio unitario..."
               />
             </div>
+            <div className="md:col-span-12">
+              <label htmlFor="upa-internal-note" className="label">
+                Nota interna (el cliente no la ve)
+              </label>
+              <input
+                id="upa-internal-note"
+                type="text"
+                value={item.internalNote || ''}
+                onChange={(e) => updateField('internalNote', e.target.value)}
+                className="field w-full"
+                placeholder="De dónde salió el precio, qué falta confirmar..."
+              />
+            </div>
           </div>
 
           {/* Resumen de composición y cascada */}
@@ -272,7 +285,7 @@ export const UpaDrawer: React.FC<UpaDrawerProps> = ({
                       onChange={(e) => updateField('simpleUnitCost', parseFloat(e.target.value) || 0)}
                       className="w-full rounded-lg sm:w-48 border border-amber-300 bg-white px-3 py-2 text-base font-semibold tabular-nums focus:border-amber-500 focus:outline-none"
                     />
-                    <span className="text-xs text-amber-800">
+                    <span className="text-xs text-amber-900">
                       por {item.uom || 'unidad'}. Puedes cambiar a Desglose APU en cualquier momento.
                     </span>
                   </div>

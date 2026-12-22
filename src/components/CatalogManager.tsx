@@ -5,7 +5,8 @@ import type { CatalogResource, ComponentCategory, DomainType } from '../types/bu
 
 interface CatalogManagerProps {
   items: CatalogResource[];
-  onSave: (item: Partial<CatalogResource> & { syncBudgets?: boolean }) => Promise<void>;
+  /** Devuelve a cuántos presupuestos llegó el cambio. */
+  onSave: (item: Partial<CatalogResource> & { syncBudgets?: boolean }) => Promise<number>;
   onDelete: (id: string) => Promise<void>;
   onImportCsv: (csv: string) => Promise<number>;
 }
@@ -54,11 +55,11 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editing || !editing.name) return;
-    await onSave({ ...editing, syncBudgets });
+    const synced = await onSave({ ...editing, syncBudgets });
     setEditing(null);
     setStatusMsg(
-      syncBudgets
-        ? 'Insumo guardado y sincronizado en todos los presupuestos vinculados.'
+      synced
+        ? `Insumo guardado. El cambio llegó a ${synced === 1 ? 'un presupuesto' : `${synced} presupuestos`}.`
         : 'Insumo guardado.'
     );
     setTimeout(() => setStatusMsg(''), 3500);

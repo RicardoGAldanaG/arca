@@ -72,6 +72,18 @@ class PricingEngineTests(unittest.TestCase):
         self.assertAlmostEqual(out["summary"]["netSubtotal"], 60)
         self.assertAlmostEqual(out["summary"]["discountAmount"], 34)
 
+    def test_included_tax_is_not_profit(self):
+        """Costo 100 y precio 116 con IVA incluido: 16 son del impuesto y no queda utilidad."""
+        item = {"id": "i", "quantity": 1, "itemType": "simple", "simpleUnitCost": 100, "components": []}
+        budget = {"profitPct": 16, "taxRate": 16, "taxIncluded": True, "sections": [{"id": "s", "items": [item]}]}
+        s = compute_budget(budget)["summary"]
+        self.assertAlmostEqual(s["grandTotal"], 116)
+        self.assertAlmostEqual(s["netProfit"], 0)
+        self.assertAlmostEqual(s["grossMarginPct"], 0)
+        s = compute_budget({**budget, "taxIncluded": False})["summary"]
+        self.assertAlmostEqual(s["netProfit"], 16)
+        self.assertAlmostEqual(s["grossMarginPct"], 13.79)
+
     def test_seed_and_xlsx_generation(self):
         db.init_db()
         budgets = db.list_budgets()

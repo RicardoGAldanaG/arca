@@ -87,9 +87,11 @@ export const QuoteIndicators: React.FC<Props> = ({ budget, computed, onChange })
     </label>
   );
 
+  // Si los precios ya incluyen impuestos, los subtotales también los traen.
+  const beforeTax = (v: number) => (budget.taxIncluded ? v / (1 + Number(budget.taxRate || 0) / 100) : v);
   const tiles = [
-    { label: 'Precio neto por m² (sin IVA)', value: perM2(s.netSubtotal), hint: 'Subtotal neto entre superficie' },
-    { label: 'Precio de lista por m² (sin IVA)', value: perM2(s.subtotalBeforeDiscount), hint: 'Subtotal de lista entre superficie' },
+    { label: 'Precio neto por m² (sin IVA)', value: perM2(beforeTax(s.netSubtotal)), hint: 'Subtotal neto entre superficie' },
+    { label: 'Precio de lista por m² (sin IVA)', value: perM2(beforeTax(s.subtotalBeforeDiscount)), hint: 'Subtotal de lista entre superficie' },
     { label: `Total con ${budget.taxName || 'IVA'} por m²`, value: perM2(s.grandTotal), hint: 'Lo que paga el cliente por m²' },
   ];
 

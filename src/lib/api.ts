@@ -1,14 +1,19 @@
 import type {
   Budget,
   CatalogResource,
+  CatalogSync,
+  CompanyProfile,
   ComputedBudget,
   ExtractedDoc,
   HistoricalDoc,
   MemorySearchResponse,
   UpaTemplate,
 } from '../types/budget';
+import type { AuditResult, OpinionResponse } from '../types/audit';
 import type { AccessEntry, AuthConfig, AuthUser, UserRole } from '../types/auth';
+import type { ClientQuote, FxRates, QuoteShare, Revision, RevisionDetail, ShareDays } from '../types/revisions';
 import type { TakeoffConfig, TakeoffRequest, TakeoffResult } from '../types/takeoff';
+import { createSession } from './session';
 
 /**
  * Vista previa de AI Studio: ahí no corre el servidor de ARCA (Python), así que la interfaz consulta
@@ -56,8 +61,10 @@ function apiBase(): string {
   return PREVIEW_MODE ? `${previewServer()}/api` : '/api';
 }
 
-/** Evento global: la sesión venció o la cuenta perdió el acceso (la app vuelve al inicio de sesión). */
+/** Evento global: la sesión venció o la cuenta perdió el acceso (hay que volver a entrar). */
 export const UNAUTHORIZED_EVENT = 'arca:unauthorized';
+/** Evento global: alguien entró. */
+export const SIGNED_IN_EVENT = 'arca:signed-in';
 /** Evento global: el servidor rechazó un cambio porque esta vista es de solo lectura. */
 export const READ_ONLY_EVENT = 'arca:read-only';
 
@@ -77,6 +84,9 @@ async function authHeaders(): Promise<Record<string, string>> {
 /** En la vista previa no viaja la cookie del sitio: la identidad va en el token. */
 const CREDENTIALS: RequestCredentials = PREVIEW_MODE ? 'omit' : 'same-origin';
 
+/** Sesión de Google en esta pestaña: las peticiones que encuentran la sesión vencida esperan a que alguien vuelva a entrar. */
+export const session = createSession(() => window.dispatchEvent(new Event(UNAUTHORIZED_EVENT)));
+
 /** Error HTTP con el código y el cuerpo JSON (si lo hay) de la respuesta. */
 export class ApiError extends Error {
   status: number;
@@ -89,12 +99,21 @@ export class ApiError extends Error {
   }
 }
 
+/** Si el servidor no guardó porque alguien más cambió (o eliminó) el presupuesto, devuelve lo que hay ahora. */
+export function conflictOf(err: unknown): { current: ComputedBudget | null } | null {
+  if (!(err instanceof ApiError) || err.status !== 409 || err.data?.conflict !== true) return null;
+  return { current: (err.data.current as ComputedBudget | null) ?? null };
+}
+
+/** Con `silent401` la petición no depende de la sesión: si no hay, falla sin avisar ni esperar. */
 async function request<T>(path: string, init?: RequestInit, opts: { silent401?: boolean } = {}): Promise<T> {
-  const res = await fetch(`${apiBase()}${path}`, {
-    ...init,
-    credentials: CREDENTIALS,
-    headers: { 'Content-Type': 'application/json', ...(await authHeaders()), ...(init?.headers || {}) },
-  });
+  const send = async () =>
+    fetch(`${apiBase()}${path}`, {
+      ...init,
+      credentials: CREDENTIALS,
+      headers: { 'Content-Type': 'application/json', ...(await authHeaders()), ...(init?.headers || {}) },
+    });
+  const res = opts.silent401 ? await send() : await session.send(send, Boolean(init?.method));
   if (!res.ok) {
     const text = await res.text();
     let data: Record<string, unknown> | null = null;
@@ -102,9 +121,6 @@ async function request<T>(path: string, init?: RequestInit, opts: { silent401?: 
       data = text ? JSON.parse(text) : null;
     } catch {
       data = null;
-    }
-    if (res.status === 401 && !opts.silent401) {
-      window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
     }
     if (res.status === 403 && data?.readOnly === true) {
       window.dispatchEvent(new Event(READ_ONLY_EVENT));
@@ -165,17 +181,30 @@ export const api = {
     return data.budgets;
   },
 
-  async saveBudget(budget: Budget): Promise<ComputedBudget> {
-    const isNew = !budget.id;
-    if (isNew) {
-      return request<ComputedBudget>('/budgets', {
-        method: 'POST',
-        body: JSON.stringify(budget),
-      });
-    }
+  async getBudget(id: string): Promise<ComputedBudget> {
+    return request<ComputedBudget>(`/budgets/${encodeURIComponent(id)}`);
+  },
+
+  /** Versión guardada de cada presupuesto. Corre sola cada tanto: si la sesión venció no interrumpe lo que se edita. */
+  async budgetVersions(): Promise<Record<string, string>> {
+    const data = await request<{ versions: Record<string, string> }>('/budgets/versions', undefined, { silent401: true });
+    return data.versions;
+  },
+
+  /** Guarda un presupuesto nuevo, o uno que alguien eliminó mientras se editaba (conserva su id). */
+  async createBudget(budget: Budget): Promise<ComputedBudget> {
+    return request<ComputedBudget>('/budgets', { method: 'POST', body: JSON.stringify(budget) });
+  },
+
+  /**
+   * Guarda los cambios. El servidor compara `updatedAt` con lo que tiene: si alguien más guardó mientras tanto no
+   * guarda nada y responde un conflicto (ver conflictOf). Con `keepPrevious` deja antes como revisión lo que había.
+   */
+  async saveBudget(budget: Budget, opts: { keepPrevious?: boolean } = {}): Promise<ComputedBudget> {
+    if (!budget.id) return api.createBudget(budget);
     return request<ComputedBudget>(`/budgets/${encodeURIComponent(budget.id)}`, {
       method: 'PUT',
-      body: JSON.stringify(budget),
+      body: JSON.stringify(opts.keepPrevious ? { ...budget, keepPrevious: true } : budget),
     });
   },
 
@@ -183,21 +212,132 @@ export const api = {
     await request(`/budgets/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
 
+  // En estas acciones `baseVersion` es el updatedAt de lo que se ve en pantalla: si ya cambió, el servidor avisa.
+
+  async listRevisions(budgetId: string): Promise<Revision[]> {
+    return (await request<{ revisions: Revision[] }>(`/budgets/${encodeURIComponent(budgetId)}/revisions`)).revisions;
+  },
+
+  async getRevision(budgetId: string, revisionId: string): Promise<RevisionDetail> {
+    return request<RevisionDetail>(`/budgets/${encodeURIComponent(budgetId)}/revisions/${encodeURIComponent(revisionId)}`);
+  },
+
+  async createRevision(budgetId: string, baseVersion: string, label: string): Promise<Revision[]> {
+    const data = await request<{ revisions: Revision[] }>(`/budgets/${encodeURIComponent(budgetId)}/revisions`, {
+      method: 'POST',
+      body: JSON.stringify({ baseVersion, label }),
+    });
+    return data.revisions;
+  },
+
+  async restoreRevision(
+    budgetId: string,
+    revisionId: string,
+    baseVersion: string
+  ): Promise<{ budget: ComputedBudget; revisions: Revision[] }> {
+    return request(`/budgets/${encodeURIComponent(budgetId)}/revisions/${encodeURIComponent(revisionId)}/restore`, {
+      method: 'POST',
+      body: JSON.stringify({ baseVersion }),
+    });
+  },
+
+  async listShares(budgetId: string): Promise<QuoteShare[]> {
+    return (await request<{ shares: QuoteShare[] }>(`/budgets/${encodeURIComponent(budgetId)}/shares`)).shares;
+  },
+
+  async createShare(
+    budgetId: string,
+    body: { baseVersion: string; label: string; days: ShareDays; company: CompanyProfile }
+  ): Promise<QuoteShare[]> {
+    const data = await request<{ shares: QuoteShare[] }>(`/budgets/${encodeURIComponent(budgetId)}/shares`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+    return data.shares;
+  },
+
+  /** El mismo enlace pasa a mostrar el presupuesto como está ahora. */
+  async refreshShare(
+    budgetId: string,
+    shareId: string,
+    body: { baseVersion: string; company: CompanyProfile }
+  ): Promise<QuoteShare[]> {
+    const data = await request<{ shares: QuoteShare[] }>(
+      `/budgets/${encodeURIComponent(budgetId)}/shares/${encodeURIComponent(shareId)}/refresh`,
+      { method: 'POST', body: JSON.stringify(body) }
+    );
+    return data.shares;
+  },
+
+  async revokeShare(budgetId: string, shareId: string): Promise<QuoteShare[]> {
+    const data = await request<{ shares: QuoteShare[] }>(
+      `/budgets/${encodeURIComponent(budgetId)}/shares/${encodeURIComponent(shareId)}`,
+      { method: 'DELETE' }
+    );
+    return data.shares;
+  },
+
+  shareUrl(token: string): string {
+    return `${PREVIEW_MODE ? previewServer() : window.location.origin}/c/${token}`;
+  },
+
+  /** Cotización que ve un cliente con su enlace, sin cuenta. */
+  async clientQuote(token: string): Promise<ClientQuote> {
+    return request<ClientQuote>(`/public/quotes/${encodeURIComponent(token)}`, undefined, { silent401: true });
+  },
+
+  /** Revisa el presupuesto tal como está en pantalla, sin guardarlo. */
+  async auditBudget(budget: Budget): Promise<AuditResult> {
+    const now = new Date();
+    const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+    return request<AuditResult>('/audit', { method: 'POST', body: JSON.stringify({ budget, today }) });
+  },
+
+  async aiOpinion(budgetId: string): Promise<OpinionResponse> {
+    return request<OpinionResponse>(`/budgets/${encodeURIComponent(budgetId)}/opinion`);
+  },
+
+  async askAiOpinion(budgetId: string, baseVersion: string): Promise<OpinionResponse> {
+    return request<OpinionResponse>(`/budgets/${encodeURIComponent(budgetId)}/opinion`, {
+      method: 'POST',
+      body: JSON.stringify({ baseVersion }),
+    });
+  },
+
+  /** Datos de la empresa que comparte el equipo; null si nadie los ha capturado. */
+  async company(): Promise<CompanyProfile | null> {
+    return (await request<{ company: CompanyProfile | null }>('/company')).company;
+  },
+
+  async saveCompany(company: CompanyProfile): Promise<void> {
+    await request('/company', { method: 'PUT', body: JSON.stringify({ company }) });
+  },
+
+  async fxRates(): Promise<FxRates> {
+    return request<FxRates>('/fx-rates');
+  },
+
+  /** Cambia solo las monedas que recibe; null quita la moneda. */
+  async saveFxRates(rates: Record<string, number | null>): Promise<FxRates> {
+    return request<FxRates>('/fx-rates', { method: 'PUT', body: JSON.stringify({ rates }) });
+  },
+
   async listCatalog(): Promise<CatalogResource[]> {
     const data = await request<{ items: CatalogResource[] }>('/catalog');
     return data.items;
   },
 
+  /** Con syncBudgets también cambia el precio en los presupuestos que usan el insumo y dice cuáles fueron. */
   async saveCatalogItem(
     item: Partial<CatalogResource> & { syncBudgets?: boolean }
-  ): Promise<CatalogResource> {
+  ): Promise<CatalogResource & { syncedBudgets?: CatalogSync[] }> {
     if (!item.id) {
-      return request<CatalogResource>('/catalog', {
+      return request('/catalog', {
         method: 'POST',
         body: JSON.stringify(item),
       });
     }
-    return request<CatalogResource>(`/catalog/${encodeURIComponent(item.id)}`, {
+    return request(`/catalog/${encodeURIComponent(item.id)}`, {
       method: 'PUT',
       body: JSON.stringify(item),
     });
@@ -244,11 +384,13 @@ export const api = {
     return `${apiBase()}/budgets/${encodeURIComponent(budgetId)}/export/xlsx`;
   },
 
-  /** Descarga un archivo exportado con la identidad de la sesión (en la vista previa, el token). */
+  /**
+   * Descarga un archivo exportado con la identidad de la sesión (en la vista previa, el token). Con un enlace directo el
+   * navegador saldría de la app si la sesión ya venció, y se perdería lo que no se ha guardado.
+   */
   async download(url: string): Promise<void> {
-    const res = await fetch(url, { credentials: CREDENTIALS, headers: await authHeaders() });
+    const res = await session.send(async () => fetch(url, { credentials: CREDENTIALS, headers: await authHeaders() }));
     if (!res.ok) {
-      if (res.status === 401) window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
       throw new ApiError(res.status, `No se pudo descargar el archivo (${res.status}).`, null);
     }
     const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '')?.[1] || 'arca-exportacion';

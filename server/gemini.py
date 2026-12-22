@@ -63,9 +63,10 @@ def generate_json(
     """Pide a Gemini una respuesta JSON. Devuelve {data, usage, model} o lanza GeminiError."""
     key = api_key()
     if not key:
-        raise GeminiError("La lectura con IA no está configurada en el servidor.", 503)
+        raise GeminiError("La IA no está configurada en el servidor.", 503)
     if not _SLOTS.acquire(blocking=False):
         raise GeminiError("Hay otros análisis en curso. Intenta de nuevo en un momento.", 429)
+    has_file = any("inlineData" in p for p in parts)
     try:
         config: Dict[str, Any] = {
             "temperature": temperature,
@@ -88,15 +89,16 @@ def generate_json(
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 result = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            raise GeminiError(_http_message(exc, model), 502) from None
+            raise GeminiError(_http_message(exc, model, has_file), 502) from None
         except (urllib.error.URLError, socket.timeout, TimeoutError):
-            raise GeminiError("Gemini no respondió a tiempo. Intenta de nuevo o con un archivo más ligero.", 504) from None
+            hint = " o con un archivo más ligero" if has_file else ""
+            raise GeminiError(f"Gemini no respondió a tiempo. Intenta de nuevo{hint}.", 504) from None
     finally:
         _SLOTS.release()
-    return _parse_result(result)
+    return _parse_result(result, has_file)
 
 
-def _http_message(exc: urllib.error.HTTPError, model: str) -> str:
+def _http_message(exc: urllib.error.HTTPError, model: str, has_file: bool) -> str:
     detail = ""
     try:
         detail = (json.loads(exc.read().decode("utf-8")).get("error") or {}).get("message", "")
@@ -105,9 +107,11 @@ def _http_message(exc: urllib.error.HTTPError, model: str) -> str:
     # El detalle técnico va al registro del servidor (nunca incluye la llave); la interfaz recibe un aviso claro.
     print(f"[gemini] HTTP {exc.code} con {model}: {detail[:300]}", file=sys.stderr)
     if exc.code == 400:
-        return "Gemini no pudo procesar el archivo. Prueba con un PDF, PNG o JPG legible."
+        if has_file:
+            return "Gemini no pudo procesar el archivo. Prueba con un PDF, PNG o JPG legible."
+        return "Gemini no pudo procesar la consulta."
     if exc.code == 402:
-        return "Se terminó el saldo prepagado de Gemini del proyecto de ARCA. Agrega saldo en AI Studio (Facturación) para seguir leyendo planos e imágenes."
+        return "Se terminó el saldo prepagado de Gemini del proyecto de ARCA. Agrega saldo en AI Studio (Facturación) para volver a usar la IA."
     if exc.code in (401, 403):
         return "La llave de Gemini del servidor no tiene permiso. Revisa sus restricciones."
     if exc.code == 404:
@@ -117,7 +121,7 @@ def _http_message(exc: urllib.error.HTTPError, model: str) -> str:
     return "Gemini tuvo un error temporal. Intenta de nuevo."
 
 
-def _parse_result(result: Dict[str, Any]) -> Dict[str, Any]:
+def _parse_result(result: Dict[str, Any], has_file: bool) -> Dict[str, Any]:
     candidates = result.get("candidates") or []
     if not candidates:
         reason = (result.get("promptFeedback") or {}).get("blockReason")
@@ -132,7 +136,8 @@ def _parse_result(result: Dict[str, Any]) -> Dict[str, Any]:
     data = _loads_lenient(text)
     if data is None:
         if finish == "MAX_TOKENS":
-            raise GeminiError("La respuesta quedó incompleta porque el archivo tiene demasiado contenido. Prueba con menos hojas.", 502)
+            hint = " porque el archivo tiene demasiado contenido. Prueba con menos hojas." if has_file else ". Intenta de nuevo."
+            raise GeminiError(f"La respuesta quedó incompleta{hint}", 502)
         raise GeminiError("Gemini devolvió una respuesta que no se pudo leer.", 502)
     usage = result.get("usageMetadata") or {}
     return {

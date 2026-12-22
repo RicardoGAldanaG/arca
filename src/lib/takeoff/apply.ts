@@ -115,14 +115,13 @@ export function applyRows(
     const rate = cur === currency ? 1 : opts.rates[cur] || 0;
     const hasComps = !!cand && cand.components.length > 0;
     seq += 1;
-    const notes = [row.basis, row.space ? `Espacio: ${row.space}` : '', cand ? `Precio de referencia: ${cand.name} (${cand.sourceLabel})` : 'Sin precio: captura el costo.']
-      .filter(Boolean)
-      .join(' · ');
+    const measured = [row.basis, row.space ? `Espacio: ${row.space}` : ''].filter(Boolean).join(' · ');
     const item: LineItem = {
       id: uid('item'),
       code: cand?.code || `CUA-${String(seq).padStart(3, '0')}`,
       name: row.concept.trim(),
-      description: notes.slice(0, 900),
+      description: measured.slice(0, 900),
+      internalNote: cand ? `Precio de referencia: ${cand.name} (${cand.sourceLabel})` : 'Sin precio: captura el costo.',
       uom: row.uom || 'unidad',
       quantity: Math.round(row.quantity * 1000) / 1000,
       itemType: hasComps ? 'upa' : 'simple',

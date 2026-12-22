@@ -4,8 +4,12 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>ARCA — Presupuestos, APU y Cotizaciones</title>
+    <meta name="description" content="Arma presupuestos con el análisis de cada precio, mide desde planos y modelos 3D, y manda cotizaciones claras a tus clientes." />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-5 -5 34 34' fill='none' stroke='%230f172a' stroke-linecap='round'%3E%3Crect x='-5' y='-5' width='34' height='34' rx='9' fill='%2338bdf8' stroke='none'/%3E%3Cpath d='M4 20V12a8 8 0 0 1 16 0v8' stroke-width='2.8'/%3E%3Cpath d='M9.5 20v-6.5a2.5 2.5 0 0 1 5 0V20' stroke-width='2.4'/%3E%3C/svg%3E" />
     <script>
       (function () {
+        // La cotización que abre un cliente (/c/…) se ve siempre en claro, como el documento impreso.
+        if (location.pathname.indexOf('/c/') === 0) return;
         try {
           var saved = localStorage.getItem('arca_theme');
           var dark = saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;

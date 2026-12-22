@@ -14,28 +14,36 @@ import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
 SERVER_DIR = Path(__file__).resolve().parent
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
+import audit
 import auth
 import db
+import fx
 import gemini
 import ingest
 import rag
+import revisions
+import shares
 import takeoff
 from pricing import compute_budget, round_money
 from xlsx_export import build_budget_xlsx
 
 DIST_DIR = SERVER_DIR.parent / "dist"
+PAGE_TITLE = re.compile(rb"<title>.*?</title>", re.S)
+PAGE_DESCRIPTION = re.compile(rb"\s*<meta name=\"description\"[^>]*>")
 
 # Acceso protegido con contraseña (HTTP Basic). Sin ARCA_PASSWORD el servidor queda abierto,
 # lo cual solo es aceptable en uso local (127.0.0.1). En producción siempre se define.
 AUTH_USER = os.environ.get("ARCA_USER", "arca")
 AUTH_PASSWORD = os.environ.get("ARCA_PASSWORD", "")
+
+MAX_BODY_BYTES = 10 * 1024 * 1024
 
 
 def auth_mode() -> str:
@@ -158,8 +166,9 @@ class BudgetHandler(BaseHTTPRequestHandler):
     server_version = "ARCA/1.0"
 
     def log_message(self, format: str, *args: Any) -> None:
-        # Keep server logs concise
-        sys.stderr.write(f"[api] {self.address_string()} - {format % args}\n")
+        # Keep server logs concise. El enlace de un cliente abre su cotización: no se deja escrito aquí.
+        line = re.sub(r"(/c/|/public/quotes/)[^\s/?\"]+", r"\1***", format % args)
+        sys.stderr.write(f"[api] {self.address_string()} - {line}\n")
 
     user: Optional[Dict[str, Any]] = None
 
@@ -206,6 +215,7 @@ class BudgetHandler(BaseHTTPRequestHandler):
         return None
 
     def _send_unauthorized(self) -> None:
+        self._discard_body()
         if auth_mode() == "google":
             # Sin WWW-Authenticate: la interfaz muestra su propia pantalla de inicio de sesión.
             self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "auth_required"})
@@ -217,6 +227,19 @@ class BudgetHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _discard_body(self) -> None:
+        """Recibe y tira lo que venía en la petición. Si se responde y se cierra a medio envío, el navegador a veces ve un
+        error de red en vez del 401, y la interfaz no sabría que solo falta volver a entrar."""
+        try:
+            left = min(int(self.headers.get("Content-Length") or 0), MAX_BODY_BYTES)
+        except ValueError:
+            return
+        while left > 0:
+            chunk = self.rfile.read(min(left, 65536))
+            if not chunk:
+                return
+            left -= len(chunk)
 
     def _authorized(self, admin: bool = False) -> bool:
         """Exige una sesión válida (y rol de administrador si se pide); si no, responde 401/403."""
@@ -252,8 +275,8 @@ class BudgetHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Expose-Headers", "Content-Disposition")
         self.send_header("Access-Control-Max-Age", "600")
 
-    # Búsqueda y extracción de documentos van por POST pero solo consultan: no guardan nada.
-    READ_ONLY_POSTS = frozenset({"/api/memory/search", "/api/memory/extract"})
+    # La búsqueda, la extracción de documentos y la auditoría van por POST pero solo consultan: no guardan nada.
+    READ_ONLY_POSTS = frozenset({"/api/memory/search", "/api/memory/extract", "/api/audit"})
 
     def _writable(self, path: str = "") -> bool:
         """El acceso de la vista previa de AI Studio solo consulta: rechaza cambios con un aviso claro."""
@@ -277,9 +300,18 @@ class BudgetHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_bytes(self, status: int, content_type: str, data: bytes, filename: Optional[str] = None) -> None:
+    def _send_bytes(
+        self,
+        status: int,
+        content_type: str,
+        data: bytes,
+        filename: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> None:
         self.send_response(status)
         self._send_cors_headers()
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.send_header("Content-Type", content_type)
         if filename:
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
@@ -291,7 +323,7 @@ class BudgetHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0") or 0)
         if length <= 0:
             return {}
-        if length > 10 * 1024 * 1024:
+        if length > MAX_BODY_BYTES:
             raise ValueError("Payload demasiado grande (máximo 10 MB)")
         raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8"))
@@ -343,11 +375,105 @@ class BudgetHandler(BaseHTTPRequestHandler):
         result["elapsedMs"] = int((time.time() - started) * 1000)
         self._send_json(HTTPStatus.OK, result)
 
-    def _stamp_author(self, body: Dict[str, Any]) -> None:
-        """Registra quién guardó el presupuesto por última vez."""
+    def _author(self) -> revisions.Author:
+        """Quién hace el cambio, o None si no se sabe (uso local o contraseña única del servidor)."""
         if self.user and self.user.get("via") == "google":
-            body["updatedBy"] = self.user.get("email", "")
-            body["updatedByName"] = self.user.get("name", "")
+            return {"email": self.user.get("email", ""), "name": self.user.get("name", "")}
+        return None
+
+    def _author_name(self) -> str:
+        author = self._author() or {}
+        return author.get("name") or author.get("email") or ""
+
+    def _send_conflict(self, conflict: db.VersionConflict) -> None:
+        """El presupuesto cambió desde que se abrió: no se guardó nada y se manda lo que hay ahora."""
+        current = conflict.current
+        if current is None:
+            error = "Este presupuesto ya no existe: alguien lo eliminó."
+        else:
+            who = current.get("updatedByName") or current.get("updatedBy") or "Alguien más"
+            error = f"{who} guardó cambios en este presupuesto después de que lo abriste. No se guardó nada, para no borrar los suyos."
+        self._send_json(HTTPStatus.CONFLICT, {
+            "error": error,
+            "conflict": True,
+            "current": compute_budget(current) if current else None,
+        })
+
+    def _public_quote(self, token: str) -> None:
+        """Cotización que abre un cliente con su enlace, sin cuenta. Las visitas del propio equipo no se cuentan."""
+        viewer = self._identify()
+        status, body = shares.public_quote(token, count_view=viewer is None or viewer.get("via") == "open")
+        self._send_json(status, body, {"X-Robots-Tag": "noindex, nofollow"})
+
+    def _get_budget_detail(self, budget_id: str, kind: str, item_id: str = "") -> bool:
+        """Revisiones, enlaces y opinión de la IA de un presupuesto. False si la ruta no es ninguna de esas."""
+        if kind == "revisions" and item_id:
+            revision = revisions.get(budget_id, item_id)
+            if revision:
+                self._send_json(HTTPStatus.OK, revision)
+            else:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Esa revisión ya no existe."})
+        elif kind == "revisions":
+            self._send_json(HTTPStatus.OK, {"revisions": revisions.list_for(budget_id)})
+        elif kind == "shares" and not item_id:
+            self._send_json(HTTPStatus.OK, {"shares": shares.list_for(budget_id)})
+        elif kind == "opinion" and not item_id:
+            self._send_opinion(HTTPStatus.OK, budget_id)
+        else:
+            return False
+        return True
+
+    def _post_budget_action(self, budget_id: str, action: List[str], body: Dict[str, Any]) -> bool:
+        """Congelar, restaurar, compartir y pedir opinión a la IA. Todas piden ``baseVersion``: la versión que la
+        persona tiene en pantalla."""
+        base, author = body.get("baseVersion"), self._author()
+        if action == ["revisions"]:
+            revisions.create(budget_id, base, label=body.get("label"), author=author)
+            self._send_json(HTTPStatus.CREATED, {"revisions": revisions.list_for(budget_id)})
+            return True
+        if len(action) == 3 and action[0] == "revisions" and action[2] == "restore":
+            restored = revisions.restore(budget_id, action[1], base, author=author)
+            if not restored:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Esa revisión ya no existe."})
+                return True
+            self._send_json(HTTPStatus.OK, {
+                "budget": compute_budget(restored), "revisions": revisions.list_for(budget_id),
+            })
+            return True
+        if action == ["shares"]:
+            days = body.get("days")
+            if days not in shares.DAYS:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Elige una vigencia de 7, 30 o 90 días."})
+                return True
+            shares.create(budget_id, base, label=body.get("label"), days=days, company=body.get("company"), author=author)
+            self._send_json(HTTPStatus.CREATED, {"shares": shares.list_for(budget_id)})
+            return True
+        if len(action) == 3 and action[0] == "shares" and action[2] == "refresh":
+            if not shares.refresh(budget_id, action[1], base, company=body.get("company"), author=author):
+                self._send_json(HTTPStatus.CONFLICT, {"error": "Ese enlace ya no está vigente. Crea uno nuevo."})
+                return True
+            self._send_json(HTTPStatus.OK, {"shares": shares.list_for(budget_id)})
+            return True
+        if action == ["opinion"]:
+            self._ask_opinion(budget_id, base)
+            return True
+        return False
+
+    def _send_opinion(self, status: int, budget_id: str) -> None:
+        self._send_json(status, {"opinion": audit.last_opinion(budget_id), "aiEnabled": gemini.enabled()})
+
+    def _ask_opinion(self, budget_id: str, base: Any) -> None:
+        """Segunda opinión de la IA sobre lo guardado. No bloquea la base de datos mientras contesta."""
+        budget = db.get_budget(budget_id)
+        if budget is None or budget["updatedAt"] != base:
+            raise db.VersionConflict(budget)
+        try:
+            opinion = audit.ask_ai(budget, audit.run(budget)["findings"])
+        except gemini.GeminiError as exc:
+            self._send_json(exc.status, {"error": str(exc), "ai": True})
+            return
+        audit.save(budget_id, budget["updatedAt"], opinion, self._author_name())
+        self._send_opinion(HTTPStatus.CREATED, budget_id)
 
     def do_OPTIONS(self) -> None:
         self.send_response(HTTPStatus.NO_CONTENT)
@@ -371,7 +497,12 @@ class BudgetHandler(BaseHTTPRequestHandler):
             # Sin sesión responde user=null (no 401) para que la interfaz decida qué mostrar.
             self._send_json(HTTPStatus.OK, {"user": self._identify()})
             return
-        if auth_mode() == "google" and not path.startswith("/api/") and self._serve_static(path):
+        if path.startswith("/api/public/quotes/"):
+            self._public_quote(unquote(path.rsplit("/", 1)[1]))
+            return
+        # La página del cliente y los archivos que necesita también abren con la contraseña única del servidor.
+        public_page = auth_mode() == "google" or path.startswith(("/c/", "/assets/"))
+        if public_page and not path.startswith("/api/") and self._serve_static(path):
             return
 
         if not self._authorized(admin=path == "/api/users"):
@@ -390,8 +521,22 @@ class BudgetHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, takeoff.config(db.get_setting(takeoff.RULES_KEY)))
             return
 
+        if path == "/api/company":
+            self._send_json(HTTPStatus.OK, {"company": shares.load_company()})
+            return
+
+        if path == "/api/fx-rates":
+            self._send_json(HTTPStatus.OK, fx.load())
+            return
+
+        if path == "/api/budgets/versions":
+            self._send_json(HTTPStatus.OK, {"versions": db.budget_versions()})
+            return
+
         if path.startswith("/api/budgets/"):
             parts = [p for p in path.split("/") if p]
+            if len(parts) in (4, 5) and self._get_budget_detail(*parts[2:]):
+                return
             # /api/budgets/{id}
             if len(parts) == 3:
                 budget = db.get_budget(parts[2])
@@ -480,7 +625,13 @@ class BudgetHandler(BaseHTTPRequestHandler):
             return True
         index_file = DIST_DIR / "index.html"
         if index_file.is_file():
-            self._send_bytes(HTTPStatus.OK, "text/html; charset=utf-8", index_file.read_bytes())
+            html, headers = index_file.read_bytes(), None
+            if path.startswith("/c/"):
+                # La cotización de un cliente no se indexa en buscadores ni se filtra su enlace al salir de la página,
+                # y al pegar el enlace en un chat la vista previa dice «Cotización», no la publicidad de ARCA.
+                headers = {"X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store"}
+                html = PAGE_TITLE.sub("<title>Cotización</title>".encode("utf-8"), PAGE_DESCRIPTION.sub(b"", html))
+            self._send_bytes(HTTPStatus.OK, "text/html; charset=utf-8", html, headers=headers)
             return True
         return False
 
@@ -506,6 +657,13 @@ class BudgetHandler(BaseHTTPRequestHandler):
             self._takeoff_analyze(body)
             return
 
+        if path == "/api/audit":
+            if not isinstance(body.get("budget"), dict):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Falta el presupuesto."})
+                return
+            self._send_json(HTTPStatus.OK, audit.run(body["budget"], body.get("today")))
+            return
+
         if path == "/api/users":
             email = auth.normalize_email(str(body.get("email") or ""))
             role = str(body.get("role") or "user")
@@ -523,14 +681,27 @@ class BudgetHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/budgets":
-            self._stamp_author(body)
-            saved = db.save_budget(body)
+            revisions.stamp(body, self._author())
+            try:
+                saved = db.create_budget(body)
+            except db.VersionConflict as conflict:
+                self._send_conflict(conflict)
+                return
             self._send_json(HTTPStatus.CREATED, compute_budget(saved))
             return
 
+        if path.startswith("/api/budgets/"):
+            parts = [p for p in path.split("/") if p]
+            try:
+                if self._post_budget_action(parts[2], parts[3:], body):
+                    return
+            except db.VersionConflict as conflict:
+                self._send_conflict(conflict)
+                return
+
         if path == "/api/catalog":
             sync = bool(body.pop("syncBudgets", False))
-            saved = db.save_catalog_item(body, sync_budgets=sync)
+            saved = db.save_catalog_item(body, sync_budgets=sync, author=self._author())
             self._send_json(HTTPStatus.CREATED, saved)
             return
 
@@ -633,17 +804,34 @@ class BudgetHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, takeoff.config(db.get_setting(takeoff.RULES_KEY)))
             return
 
+        who = self._author_name()
+        if parsed.path == "/api/company":
+            self._send_json(HTTPStatus.OK, {"company": shares.save_company(body.get("company"), who)})
+            return
+
+        if parsed.path == "/api/fx-rates":
+            try:
+                self._send_json(HTTPStatus.OK, fx.save(body.get("rates"), who))
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "budgets":
-            body["id"] = parts[2]
-            self._stamp_author(body)
-            saved = db.save_budget(body)
+            keep_previous = bool(body.pop("keepPrevious", False))
+            try:
+                saved = revisions.save(
+                    parts[2], body, body.get("updatedAt"), author=self._author(), keep_previous=keep_previous
+                )
+            except db.VersionConflict as conflict:
+                self._send_conflict(conflict)
+                return
             self._send_json(HTTPStatus.OK, compute_budget(saved))
             return
 
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "catalog":
             body["id"] = parts[2]
             sync = bool(body.pop("syncBudgets", False))
-            saved = db.save_catalog_item(body, sync_budgets=sync)
+            saved = db.save_catalog_item(body, sync_budgets=sync, author=self._author())
             self._send_json(HTTPStatus.OK, saved)
             return
 
@@ -687,6 +875,11 @@ class BudgetHandler(BaseHTTPRequestHandler):
                 ok = db.delete_template(item_id)
                 self._send_json(HTTPStatus.OK if ok else HTTPStatus.NOT_FOUND, {"deleted": ok})
                 return
+
+        if len(parts) == 5 and parts[:2] == ["api", "budgets"] and parts[3] == "shares":
+            shares.revoke(parts[2], parts[4])
+            self._send_json(HTTPStatus.OK, {"shares": shares.list_for(parts[2])})
+            return
 
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "memory" and parts[2] == "docs":
             ok = db.delete_historical_doc(parts[3])
