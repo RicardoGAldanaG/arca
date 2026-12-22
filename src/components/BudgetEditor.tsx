@@ -16,7 +16,7 @@ import {
   Settings2,
   Trash2,
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { PREVIEW_MODE, api } from '../lib/api';
 import {
   CURRENCY_OPTIONS,
   UOM_OPTIONS,
@@ -482,7 +482,14 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
                   <a
                     key={label}
                     href={href}
-                    onClick={() => setShowExportMenu(false)}
+                    onClick={(event) => {
+                      setShowExportMenu(false);
+                      // En la vista previa la descarga necesita el token de la cuenta: se hace con fetch.
+                      if (PREVIEW_MODE) {
+                        event.preventDefault();
+                        api.download(href).catch((err) => console.error(err));
+                      }
+                    }}
                     className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                   >
                     <Icon className={`h-4 w-4 ${color}`} />

@@ -7,9 +7,14 @@ Flujo:
 3. Cada petición a /api/* lleva la cookie: el servidor verifica la firma, la vigencia y que el
    correo siga autorizado. Quitar a alguien de la lista le cierra el acceso de inmediato.
 
+Vista previa de AI Studio: ahí no corre este servidor, así que la interfaz consulta el servidor
+publicado enviando el ID token en "Authorization: Bearer". Ese acceso es de solo lectura y el
+navegador solo lo permite desde las direcciones de ARCA_PREVIEW_ORIGINS.
+
 Configuración (variables de entorno, solo en el servidor; nada de esto va al repositorio):
   ARCA_FIREBASE_API_KEY, ARCA_FIREBASE_AUTH_DOMAIN, ARCA_FIREBASE_PROJECT_ID, ARCA_FIREBASE_APP_ID
-  ARCA_ADMINS   correos de administradores separados por coma (siempre tienen acceso)
+  ARCA_ADMINS            correos de administradores separados por coma (siempre tienen acceso)
+  ARCA_PREVIEW_ORIGINS   direcciones de la vista previa de AI Studio (https://...), separadas por coma
 Sin ARCA_FIREBASE_API_KEY el inicio de sesión con Google queda desactivado.
 """
 
@@ -165,7 +170,7 @@ def role_for(email: str) -> Optional[str]:
     return user["role"] if user["role"] in ROLES else None
 
 
-def public_user(email: str, via: str = "google") -> Dict[str, Any]:
+def public_user(email: str, via: str = "google", read_only: bool = False) -> Dict[str, Any]:
     profile = db.get_user(email) or {}
     return {
         "email": email,
@@ -173,6 +178,7 @@ def public_user(email: str, via: str = "google") -> Dict[str, Any]:
         "picture": profile.get("picture", ""),
         "role": role_for(email),
         "via": via,
+        "readOnly": read_only,
     }
 
 
@@ -238,3 +244,48 @@ def _lookup_id_token(id_token: str) -> Optional[Dict[str, str]]:
 
 # Reemplazable en los tests para no llamar a Google.
 verify_id_token: Callable[[str], Optional[Dict[str, str]]] = _lookup_id_token
+
+
+# ----------------------------------------------------------------------------
+# Vista previa de AI Studio: consulta con el ID token, en solo lectura
+# ----------------------------------------------------------------------------
+
+TOKEN_CACHE_SECONDS = 300
+_token_cache: Dict[str, tuple] = {}
+_token_lock = threading.Lock()
+
+
+def preview_origins() -> set:
+    """Direcciones exactas (https://host) de la vista previa de AI Studio que pueden consultar."""
+    return {o.strip().rstrip("/").lower() for o in os.environ.get("ARCA_PREVIEW_ORIGINS", "").split(",") if o.strip()}
+
+
+def identity_from_bearer(header: str, now: Optional[float] = None) -> Optional[Dict[str, str]]:
+    """Valida "Authorization: Bearer <ID token>" con Google y recuerda el resultado unos minutos,
+    para no consultar a Google en cada petición. El rol se revisa aparte en cada petición."""
+    if not header.startswith("Bearer "):
+        return None
+    token = header[7:].strip()
+    if not token or len(token) > 4096:
+        return None
+    now = now if now is not None else time.time()
+    key = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    with _token_lock:
+        hit = _token_cache.get(key)
+        if hit and hit[0] > now:
+            return hit[1]
+    info = verify_id_token(token)
+    if not info:
+        return None
+    until = now + TOKEN_CACHE_SECONDS
+    exp = _jwt_claims(token).get("exp")
+    if isinstance(exp, (int, float)):
+        until = min(until, float(exp))
+    with _token_lock:
+        if len(_token_cache) >= 500:
+            for old in [k for k, v in _token_cache.items() if v[0] <= now]:
+                del _token_cache[old]
+            if len(_token_cache) >= 500:
+                _token_cache.clear()
+        _token_cache[key] = (until, info)
+    return info

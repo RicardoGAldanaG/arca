@@ -9,10 +9,72 @@ import type {
 } from '../types/budget';
 import type { AccessEntry, AuthConfig, AuthUser, UserRole } from '../types/auth';
 
-const API_BASE = '/api';
+/**
+ * Vista previa de AI Studio: ahí no corre el servidor de ARCA (Python), así que la interfaz consulta
+ * el servidor publicado con la cuenta de Google y en solo lectura. El servidor solo lo permite desde
+ * las direcciones de vista previa que tenga autorizadas (ARCA_PREVIEW_ORIGINS). Su dirección no va en
+ * el código (el repositorio es público): viene de VITE_ARCA_SERVER o se escribe una vez en la vista previa.
+ */
+const ENV: Partial<ImportMetaEnv> = import.meta.env ?? {};
+export const PREVIEW_MODE = ENV.VITE_ARCA_PREVIEW === '1' || /^ais-.+\.run\.app$/i.test(window.location.hostname);
+const SERVER_KEY = 'arca_servidor';
+let serverInMemory = '';
+
+/** Deja solo el origen: "arca.ejemplo.com/algo" → "https://arca.ejemplo.com". Devuelve '' si no es válida. */
+export function normalizeServer(raw: string): string {
+  const text = raw.trim();
+  if (!text) return '';
+  try {
+    return new URL(/^https?:\/\//i.test(text) ? text : `https://${text}`).origin;
+  } catch {
+    return '';
+  }
+}
+
+/** Servidor que consulta la vista previa ('' mientras no se sepa). */
+export function previewServer(): string {
+  let saved = '';
+  try {
+    saved = localStorage.getItem(SERVER_KEY) || '';
+  } catch {
+    /* almacenamiento bloqueado: se usa el de memoria */
+  }
+  return normalizeServer(ENV.VITE_ARCA_SERVER || '') || serverInMemory || normalizeServer(saved);
+}
+
+export function savePreviewServer(server: string) {
+  serverInMemory = server;
+  try {
+    localStorage.setItem(SERVER_KEY, server);
+  } catch {
+    /* almacenamiento bloqueado: se pedirá de nuevo al recargar */
+  }
+}
+
+function apiBase(): string {
+  return PREVIEW_MODE ? `${previewServer()}/api` : '/api';
+}
 
 /** Evento global: la sesión venció o la cuenta perdió el acceso (la app vuelve al inicio de sesión). */
 export const UNAUTHORIZED_EVENT = 'arca:unauthorized';
+/** Evento global: el servidor rechazó un cambio porque esta vista es de solo lectura. */
+export const READ_ONLY_EVENT = 'arca:read-only';
+
+type TokenSource = () => Promise<string | null>;
+let tokenSource: TokenSource | null = null;
+
+/** Vista previa: cada consulta lleva el ID token de Google de quien inició sesión. */
+export function setTokenSource(source: TokenSource | null) {
+  tokenSource = source;
+}
+
+async function authHeaders(): Promise<Record<string, string>> {
+  const token = PREVIEW_MODE && tokenSource ? await tokenSource() : null;
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+/** En la vista previa no viaja la cookie del sitio: la identidad va en el token. */
+const CREDENTIALS: RequestCredentials = PREVIEW_MODE ? 'omit' : 'same-origin';
 
 /** Error HTTP con el código y el cuerpo JSON (si lo hay) de la respuesta. */
 export class ApiError extends Error {
@@ -27,10 +89,10 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit, opts: { silent401?: boolean } = {}): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+  const res = await fetch(`${apiBase()}${path}`, {
     ...init,
+    credentials: CREDENTIALS,
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()), ...(init?.headers || {}) },
   });
   if (!res.ok) {
     const text = await res.text();
@@ -42,6 +104,9 @@ async function request<T>(path: string, init?: RequestInit, opts: { silent401?: 
     }
     if (res.status === 401 && !opts.silent401) {
       window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+    }
+    if (res.status === 403 && data?.readOnly === true) {
+      window.dispatchEvent(new Event(READ_ONLY_EVENT));
     }
     const message = typeof data?.error === 'string' ? data.error : text || `Request failed (${res.status})`;
     throw new ApiError(res.status, message, data);
@@ -171,11 +236,27 @@ export const api = {
   },
 
   exportCsvUrl(budgetId: string, mode: 'summary' | 'upa'): string {
-    return `${API_BASE}/budgets/${encodeURIComponent(budgetId)}/export/csv?mode=${mode}`;
+    return `${apiBase()}/budgets/${encodeURIComponent(budgetId)}/export/csv?mode=${mode}`;
   },
 
   exportXlsxUrl(budgetId: string): string {
-    return `${API_BASE}/budgets/${encodeURIComponent(budgetId)}/export/xlsx`;
+    return `${apiBase()}/budgets/${encodeURIComponent(budgetId)}/export/xlsx`;
+  },
+
+  /** Descarga un archivo exportado con la identidad de la sesión (en la vista previa, el token). */
+  async download(url: string): Promise<void> {
+    const res = await fetch(url, { credentials: CREDENTIALS, headers: await authHeaders() });
+    if (!res.ok) {
+      if (res.status === 401) window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+      throw new ApiError(res.status, `No se pudo descargar el archivo (${res.status}).`, null);
+    }
+    const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '')?.[1] || 'arca-exportacion';
+    const href = URL.createObjectURL(await res.blob());
+    const link = Object.assign(document.createElement('a'), { href, download: name });
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(href), 60_000);
   },
 
   async listMemoryDocs(): Promise<{ docs: HistoricalDoc[]; geminiConfigured: boolean }> {

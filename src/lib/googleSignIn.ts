@@ -1,4 +1,5 @@
 import type { Auth } from 'firebase/auth';
+import { PREVIEW_MODE, setTokenSource } from './api';
 import type { FirebaseWebConfig } from '../types/auth';
 
 /** Errores de Firebase que no merecen mensaje (la persona cerró la ventana de Google). */
@@ -23,7 +24,8 @@ let prepared: Promise<{ auth: Auth; lib: FirebaseAuthLib }> | null = null;
  * Carga Firebase (solo en la pantalla de acceso, no pesa en el resto de la app) y lo deja listo.
  * Conviene llamarla al mostrar la pantalla: así, al tocar el botón, la ventana de Google se abre
  * de inmediato y Safari no la bloquea por haber esperado la descarga.
- * Sin sesión guardada en el navegador: la sesión de ARCA vive en la cookie que entrega el servidor.
+ * Sitio publicado: sin sesión guardada en el navegador; la sesión de ARCA vive en la cookie del servidor.
+ * Vista previa de AI Studio: la cuenta queda guardada en el navegador y cada consulta lleva su token.
  */
 export function prepareGoogleSignIn(config: FirebaseWebConfig) {
   if (!prepared) {
@@ -31,9 +33,15 @@ export function prepareGoogleSignIn(config: FirebaseWebConfig) {
       const [{ getApps, initializeApp }, lib] = await Promise.all([import('firebase/app'), import('firebase/auth')]);
       const app = getApps()[0] ?? initializeApp(config);
       const auth = lib.initializeAuth(app, {
-        persistence: lib.inMemoryPersistence,
+        persistence: PREVIEW_MODE
+          ? [lib.indexedDBLocalPersistence, lib.browserLocalPersistence, lib.inMemoryPersistence]
+          : lib.inMemoryPersistence,
         popupRedirectResolver: lib.browserPopupRedirectResolver,
       });
+      if (PREVIEW_MODE) {
+        // getIdToken renueva solo el token cuando está por vencer.
+        setTokenSource(async () => (auth.currentUser ? auth.currentUser.getIdToken() : null));
+      }
       return { auth, lib };
     })().catch((err) => {
       prepared = null; // permite reintentar si falló la descarga
@@ -43,8 +51,8 @@ export function prepareGoogleSignIn(config: FirebaseWebConfig) {
   return prepared;
 }
 
-/** Abre la ventana de Google y devuelve un ID token de Firebase. */
-export async function getGoogleIdToken(config: FirebaseWebConfig): Promise<string> {
+/** Abre la ventana de Google y devuelve el ID token de Firebase y el correo de la cuenta elegida. */
+export async function getGoogleIdToken(config: FirebaseWebConfig): Promise<{ idToken: string; email: string }> {
   let ready;
   try {
     ready = await prepareGoogleSignIn(config);
@@ -56,12 +64,26 @@ export async function getGoogleIdToken(config: FirebaseWebConfig): Promise<strin
   provider.setCustomParameters({ prompt: 'select_account' });
   try {
     const cred = await lib.signInWithPopup(auth, provider);
-    const token = await cred.user.getIdToken();
-    await lib.signOut(auth);
-    return token;
+    const idToken = await cred.user.getIdToken();
+    // En la vista previa la cuenta sigue conectada: es la que firma cada consulta.
+    if (!PREVIEW_MODE) await lib.signOut(auth);
+    return { idToken, email: cred.user.email || '' };
   } catch (err) {
     const code = (err as { code?: string })?.code || '';
     if (SILENT_CODES.has(code)) throw new SignInCancelled();
     throw new Error(MESSAGES[code] || 'No se pudo iniciar sesión con Google. Inténtalo de nuevo.');
   }
+}
+
+/** Vista previa: espera a que Firebase recupere la cuenta guardada en este navegador (si la hay). */
+export async function restorePreviewAccount(config: FirebaseWebConfig): Promise<void> {
+  const { auth } = await prepareGoogleSignIn(config);
+  await auth.authStateReady();
+}
+
+/** Vista previa: desconecta la cuenta de Google de este navegador. */
+export async function signOutPreviewAccount(): Promise<void> {
+  if (!prepared) return;
+  const { auth, lib } = await prepared;
+  await lib.signOut(auth);
 }

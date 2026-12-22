@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import App from './App';
-import { LoginScreen } from './components/LoginScreen';
-import { UNAUTHORIZED_EVENT, api } from './lib/api';
+import { LoginScreen, PreviewServerScreen } from './components/LoginScreen';
+import { PreviewBanner } from './components/PreviewBanner';
+import { PREVIEW_MODE, UNAUTHORIZED_EVENT, api, previewServer } from './lib/api';
+import { restorePreviewAccount, signOutPreviewAccount } from './lib/googleSignIn';
 import type { AuthConfig, AuthUser } from './types/auth';
 
 type GateState =
   | { status: 'loading' }
+  | { status: 'server'; unreachable?: boolean }
   | { status: 'login'; config: AuthConfig; notice?: string }
   | { status: 'ready'; config: AuthConfig | null; user: AuthUser | null };
 
@@ -14,18 +17,37 @@ type GateState =
  * Decide qué mostrar según el acceso del servidor:
  * - Google: pantalla de inicio de sesión hasta tener sesión; luego la app con el menú de cuenta.
  * - Contraseña o uso local: la app directamente (el navegador maneja la contraseña).
+ * - Vista previa de AI Studio: consulta el servidor publicado (se pide su dirección una vez) con la
+ *   cuenta de Google conectada en este navegador, en solo lectura.
  */
 export function AuthGate() {
   const [state, setState] = useState<GateState>({ status: 'loading' });
 
   const check = useCallback(async () => {
+    setState({ status: 'loading' });
+    if (PREVIEW_MODE && !previewServer()) {
+      setState({ status: 'server' });
+      return;
+    }
     let config: AuthConfig | null = null;
     try {
       config = await api.authConfig();
     } catch {
+      if (PREVIEW_MODE) {
+        // Sin el servidor publicado la vista previa no tiene datos: pide (o corrige) su dirección.
+        setState({ status: 'server', unreachable: true });
+        return;
+      }
       // Servidor anterior o sin conexión: la app muestra su propio aviso de conexión.
       setState({ status: 'ready', config: null, user: null });
       return;
+    }
+    if (PREVIEW_MODE && config.mode === 'google' && config.firebase) {
+      try {
+        await restorePreviewAccount(config.firebase);
+      } catch {
+        /* Firebase no cargó: se muestra el inicio de sesión */
+      }
     }
     let user: AuthUser | null = null;
     try {
@@ -58,7 +80,8 @@ export function AuthGate() {
 
   const logout = useCallback(async () => {
     try {
-      await api.logout();
+      if (PREVIEW_MODE) await signOutPreviewAccount();
+      else await api.logout();
     } finally {
       setState((prev) => (prev.status === 'ready' && prev.config ? { status: 'login', config: prev.config } : prev));
     }
@@ -72,6 +95,10 @@ export function AuthGate() {
     );
   }
 
+  if (state.status === 'server') {
+    return <PreviewServerScreen unreachable={state.unreachable} onConnected={check} />;
+  }
+
   if (state.status === 'login' && state.config.firebase) {
     return (
       <LoginScreen
@@ -83,5 +110,13 @@ export function AuthGate() {
   }
 
   const ready = state.status === 'ready' ? state : null;
-  return <App user={ready?.config?.mode === 'google' ? ready.user : null} onLogout={logout} />;
+  const app = <App user={ready?.config?.mode === 'google' ? ready.user : null} onLogout={logout} />;
+  return PREVIEW_MODE ? (
+    <>
+      <PreviewBanner />
+      {app}
+    </>
+  ) : (
+    app
+  );
 }

@@ -179,6 +179,85 @@ class GoogleLoginTests(unittest.TestCase):
         finally:
             server_app.AUTH_USER, server_app.AUTH_PASSWORD = saved
 
+    def test_ai_studio_preview_reads_with_token_but_cannot_write(self):
+        origin = "https://ais-dev-prueba-123.us-east5.run.app"
+        os.environ["ARCA_PREVIEW_ORIGINS"] = f"{origin}/, https://otra-vista.example"
+        auth._token_cache.clear()
+        try:
+            bearer = {"Authorization": "Bearer tok-jefa", "Origin": origin}
+
+            # El navegador pregunta antes (preflight): solo esa dirección, con token y sin cookie
+            status, hdrs, _ = self._req("OPTIONS", "/api/budgets", headers={
+                "Origin": origin, "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "authorization"})
+            self.assertEqual(status, 204)
+            self.assertEqual(hdrs["access-control-allow-origin"], origin)
+            self.assertIn("Authorization", hdrs["access-control-allow-headers"])
+            self.assertNotIn("access-control-allow-credentials", hdrs)  # la cookie nunca viaja desde otra dirección
+            _, hdrs, _ = self._req("OPTIONS", "/api/budgets", headers={"Origin": "https://ajena.example"})
+            self.assertNotIn("access-control-allow-origin", hdrs)
+
+            # Configuración pública y sesión: la cuenta entra en solo lectura
+            _, hdrs, _ = self._req("GET", "/api/auth/config", headers={"Origin": origin})
+            self.assertEqual(hdrs["access-control-allow-origin"], origin)
+            _, _, body = self._req("GET", "/api/auth/me", headers=bearer)
+            self.assertEqual((body["user"]["email"], body["user"]["readOnly"]), ("jefa@example.com", True))
+
+            # Consultar sí: listas, búsquedas y exportaciones
+            status, hdrs, before = self._req("GET", "/api/budgets", headers=bearer)
+            self.assertEqual((status, hdrs["access-control-allow-origin"]), (200, origin))
+            self.assertEqual(self._req("POST", "/api/memory/search", {"query": "concreto"}, headers=bearer)[0], 200)
+
+            # Cambiar no: nada se guarda ni se borra, y el aviso se puede leer desde la vista previa
+            for method, path, payload in [
+                ("POST", "/api/budgets", {"code": "VP-1", "title": "No debe guardarse", "sections": []}),
+                ("PUT", "/api/budgets/cualquiera", {"title": "No"}),
+                ("DELETE", "/api/budgets/cualquiera", None),
+                ("POST", "/api/catalog", {"name": "No"}),
+                ("POST", "/api/users", {"email": "nueva@example.com", "role": "user"}),
+                ("DELETE", "/api/users/ana%40example.com", None),
+            ]:
+                status, hdrs, resp = self._req(method, path, payload, headers=bearer)
+                self.assertEqual((status, resp.get("readOnly")), (403, True), f"{method} {path}")
+                self.assertEqual(hdrs["access-control-allow-origin"], origin)
+            self.assertEqual(self._req("GET", "/api/budgets", headers=bearer)[2], before)
+
+            # Tokens falsos o de cuentas sin acceso no entran (y la vista previa puede leer el 401)
+            status, hdrs, _ = self._req("GET", "/api/budgets", headers={"Authorization": "Bearer falso", "Origin": origin})
+            self.assertEqual((status, hdrs["access-control-allow-origin"]), (401, origin))
+            self.assertEqual(self._req("GET", "/api/budgets", headers={"Authorization": "Bearer tok-intruso"})[0], 401)
+
+            # La sesión normal del sitio publicado sigue pudiendo guardar
+            _, _, _, cookie = self._login("tok-jefa")
+            _, _, body = self._req("GET", "/api/auth/me", cookie=cookie)
+            self.assertFalse(body["user"]["readOnly"])
+        finally:
+            os.environ.pop("ARCA_PREVIEW_ORIGINS", None)
+            auth._token_cache.clear()
+
+    def test_preview_tokens_are_checked_with_google_once_and_roles_every_time(self):
+        calls = []
+
+        def counting_verify(token):
+            calls.append(token)
+            return FAKE_TOKENS.get(token)
+
+        saved = auth.verify_id_token
+        auth.verify_id_token = counting_verify
+        auth._token_cache.clear()
+        try:
+            bearer = {"Authorization": "Bearer tok-ana"}
+            _, _, _, admin = self._login("tok-jefa")
+            self._req("POST", "/api/users", {"email": "ana@example.com", "role": "user"}, cookie=admin)
+            for _ in range(3):
+                self.assertEqual(self._req("GET", "/api/catalog", headers=bearer)[0], 200)
+            self.assertEqual(calls.count("tok-ana"), 1)
+            # Quitarle el acceso surte efecto aunque su token siga en memoria
+            self._req("DELETE", "/api/users/ana%40example.com", cookie=admin)
+            self.assertEqual(self._req("GET", "/api/catalog", headers=bearer)[0], 401)
+        finally:
+            auth.verify_id_token = saved
+            auth._token_cache.clear()
+
     def test_removed_env_admin_loses_access(self):
         self._login("tok-jefa")  # crea la fila marcada como 'env'
         os.environ["ARCA_ADMINS"] = ""

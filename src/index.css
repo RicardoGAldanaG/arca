@@ -377,7 +377,8 @@ html.dark .text-emerald-700,
 html.dark .text-emerald-600 { color: #6ee7b7; }
 html.dark .border-emerald-200 { border-color: rgb(16 185 129 / 0.3); }
 html.dark .bg-amber-50 { background-color: rgb(245 158 11 / 0.16); }
-html.dark .text-amber-700 { color: #fcd34d; }
+html.dark .text-amber-700,
+html.dark .text-amber-900 { color: #fcd34d; }
 html.dark .bg-violet-50 { background-color: rgb(139 92 246 / 0.16); }
 html.dark .text-violet-700 { color: #c4b5fd; }
 html.dark .border-violet-200 { border-color: rgb(139 92 246 / 0.3); }
@@ -387,7 +388,8 @@ html.dark .border-teal-200 { border-color: rgb(20 184 166 / 0.3); }
 html.dark .bg-indigo-50 { background-color: rgb(99 102 241 / 0.16); }
 html.dark .text-indigo-700 { color: #a5b4fc; }
 html.dark .bg-rose-50 { background-color: rgb(244 63 94 / 0.16); }
-html.dark .text-rose-700 { color: #fda4af; }
+html.dark .text-rose-700,
+html.dark .text-rose-800 { color: #fda4af; }
 html.dark .border-rose-200 { border-color: rgb(244 63 94 / 0.3); }
 
 @media print {

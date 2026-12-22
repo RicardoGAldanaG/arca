@@ -21,6 +21,8 @@ export interface AuthUser {
   picture: string;
   role: UserRole;
   via: AuthMode;
+  /** Vista previa de AI Studio: puede consultar todo, pero no guardar ni borrar. */
+  readOnly?: boolean;
 }
 
 /** Cuenta en la lista de acceso. managedByServer: administradora definida en el servidor. */

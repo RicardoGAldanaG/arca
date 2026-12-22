@@ -191,6 +191,13 @@ class BudgetHandler(BaseHTTPRequestHandler):
             email = auth.read_session(token) if token else None
             if email and auth.role_for(email):
                 return auth.public_user(email)
+            # Vista previa de AI Studio: ID token de Google en el encabezado, solo para consultar.
+            info = auth.identity_from_bearer(self.headers.get("Authorization", ""))
+            if info and auth.role_for(info["email"]):
+                user = auth.public_user(info["email"], read_only=True)
+                user["name"] = user["name"] or info.get("name", "")
+                user["picture"] = user["picture"] or info.get("picture", "")
+                return user
             return None
         if self._basic_ok():
             return {"email": "", "name": AUTH_USER, "picture": "", "role": "admin", "via": "password"}
@@ -224,12 +231,37 @@ class BudgetHandler(BaseHTTPRequestHandler):
         return self.headers.get("X-Forwarded-Proto", "").lower() == "https"
 
     def _send_cors_headers(self) -> None:
-        # Fuera del uso local la app se sirve desde el mismo origen: no se habilita CORS.
-        if auth_mode() != "open":
+        mode = auth_mode()
+        if mode == "open":
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
             return
-        self.send_header("Access-Control-Allow-Origin", "*")
+        # Publicada, la app se sirve desde el mismo origen. La única excepción es la vista previa de
+        # AI Studio: consulta con el token de Google (nunca con la cookie) y solo desde sus direcciones.
+        origin = (self.headers.get("Origin") or "").strip()
+        if mode != "google" or not origin or origin.lower().rstrip("/") not in auth.preview_origins():
+            return
+        self.send_header("Access-Control-Allow-Origin", origin)
+        self.send_header("Vary", "Origin")
+        # Los cambios sí llegan, pero el servidor los rechaza con un aviso que la vista previa muestra.
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+        self.send_header("Access-Control-Expose-Headers", "Content-Disposition")
+        self.send_header("Access-Control-Max-Age", "600")
+
+    # Búsqueda y extracción de documentos van por POST pero solo consultan: no guardan nada.
+    READ_ONLY_POSTS = frozenset({"/api/memory/search", "/api/memory/extract"})
+
+    def _writable(self, path: str = "") -> bool:
+        """El acceso de la vista previa de AI Studio solo consulta: rechaza cambios con un aviso claro."""
+        if self.user and self.user.get("readOnly") and path not in self.READ_ONLY_POSTS:
+            self._send_json(HTTPStatus.FORBIDDEN, {
+                "error": "La vista previa de AI Studio es de solo lectura: guarda los cambios desde el sitio publicado.",
+                "readOnly": True,
+            })
+            return False
+        return True
 
     def _send_json(self, status: int, data: Any, headers: Optional[Dict[str, str]] = None) -> None:
         body = json.dumps(data).encode("utf-8")
@@ -431,7 +463,7 @@ class BudgetHandler(BaseHTTPRequestHandler):
             self._create_session()
             return
 
-        if not self._authorized(admin=path == "/api/users"):
+        if not self._authorized(admin=path == "/api/users") or not self._writable(path):
             return
         try:
             body = self._read_json_body()
@@ -546,7 +578,7 @@ class BudgetHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
     def do_PUT(self) -> None:
-        if not self._authorized():
+        if not self._authorized() or not self._writable():
             return
         parsed = urlparse(self.path)
         parts = [p for p in parsed.path.split("/") if p]
@@ -582,7 +614,7 @@ class BudgetHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         parts = [p for p in parsed.path.split("/") if p]
         is_users = len(parts) == 3 and parts[:2] == ["api", "users"]
-        if not self._authorized(admin=is_users):
+        if not self._authorized(admin=is_users) or not self._writable():
             return
 
         if is_users:
@@ -626,7 +658,10 @@ def run_server(port: int = 8000, host: str = "127.0.0.1") -> None:
         print("AVISO: el servidor escucha fuera de este equipo sin acceso protegido; cualquiera en la red puede ver y editar.", flush=True)
     server = ThreadingHTTPServer((host, port), BudgetHandler)
     labels = {"google": "Google + lista de acceso", "password": "contrasena", "open": "sin proteccion (uso local)"}
-    print(f"ARCA server listening on http://{host}:{port} (acceso: {labels[mode]})", flush=True)
+    extra = ""
+    if mode == "google" and auth.preview_origins():
+        extra = f"; vista previa de AI Studio en solo lectura: {len(auth.preview_origins())} direcciones"
+    print(f"ARCA server listening on http://{host}:{port} (acceso: {labels[mode]}{extra})", flush=True)
     server.serve_forever()
 
 

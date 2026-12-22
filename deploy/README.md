@@ -106,6 +106,24 @@ gcloud.cmd compute ssh arca --zone us-central1-a --command "sudo nano /etc/arca/
 - Para volver a la contraseña única (por ejemplo, si Google fallara), comenta la línea
   `ARCA_FIREBASE_API_KEY` en `/etc/arca/arca.env` y reinicia el servicio.
 
+### Vista previa de AI Studio (solo lectura)
+
+En AI Studio no corre este servidor, así que su vista previa consulta el servidor publicado con tu
+cuenta de Google: ve los datos reales, pero no puede guardar ni borrar nada. Para permitirla:
+
+1. Copia la dirección de la vista previa (`https://ais-dev-....run.app`; la propia vista previa la
+   muestra si todavía no está autorizada).
+2. Agrégala en Firebase, en **Authentication → Configuración → Dominios autorizados** (solo el
+   nombre, sin `https://`), si aún no está.
+3. Agrégala en la VM, en `/etc/arca/arca.env`, y reinicia el servicio:
+
+```
+ARCA_PREVIEW_ORIGINS=https://ais-dev-....run.app,https://ais-pre-....run.app
+```
+
+4. Abre la vista previa, escribe la dirección de tu servidor de ARCA (se pide una sola vez) y entra
+   con Google. Solo entran las cuentas de la lista de acceso.
+
 ## 6. Publicación automática desde GitHub
 
 Una sola versión: todo lo que llega a la rama `main` (desde esta PC, AI Studio o GitHub) pasa por
@@ -202,6 +220,8 @@ gcloud.cmd compute ssh arca --zone us-central1-a --command "sudo journalctl -u a
 - Con el acceso con Google, el servidor valida la cuenta con Google y solo deja entrar a los correos
   de la lista de acceso (y a los de `ARCA_ADMINS`). La sesión es una cookie firmada, `HttpOnly` y
   `Secure`, que dura 30 días; en cada petición se vuelve a comprobar que la cuenta siga en la lista.
+- La vista previa de AI Studio no usa esa cookie: envía el token de Google en cada consulta, solo se
+  acepta desde las direcciones de `ARCA_PREVIEW_ORIGINS` y el servidor le rechaza todo cambio.
 - Sin Google, el acceso usa HTTP Basic sobre HTTPS con una contraseña compartida; cada intento
   fallido espera 1 segundo, para frenar ataques de fuerza bruta.
 - El servicio corre con un usuario sin privilegios y solo puede escribir en `/var/lib/arca`.

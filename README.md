@@ -57,6 +57,7 @@ Variables del servidor:
 |---|---|---|
 | `ARCA_FIREBASE_API_KEY`, `ARCA_FIREBASE_AUTH_DOMAIN`, `ARCA_FIREBASE_PROJECT_ID`, `ARCA_FIREBASE_APP_ID` | Activan el inicio de sesión con Google (Firebase Authentication). Con ellas, solo entran las cuentas de la lista de acceso | vacías: sin Google |
 | `ARCA_ADMINS` | Correos de administradores, separados por coma. Siempre tienen acceso y administran la lista desde **Accesos** | vacía |
+| `ARCA_PREVIEW_ORIGINS` | Direcciones de la vista previa de AI Studio (`https://...`), separadas por coma. Desde ahí se consultan los datos con la cuenta de Google, en solo lectura | vacía: sin vista previa |
 | `ARCA_PASSWORD` | Contraseña única (HTTP Basic). Solo se usa si no está activo el acceso con Google | vacía: sin contraseña, solo para uso local |
 | `ARCA_USER` | Usuario de la contraseña única | `arca` |
 | `HOST` / `PORT` | Dirección y puerto donde escucha | `127.0.0.1` / `8000` |
