@@ -108,6 +108,18 @@ def init_db() -> None:
                 created_at TEXT NOT NULL,
                 FOREIGN KEY (doc_id) REFERENCES historical_docs(id) ON DELETE CASCADE
             );
+
+            -- Lista de acceso para el inicio de sesión con Google. added_by = 'env' marca a los
+            -- administradores definidos en ARCA_ADMINS (solo valen mientras sigan ahí).
+            CREATE TABLE IF NOT EXISTS users (
+                email TEXT PRIMARY KEY,
+                role TEXT NOT NULL DEFAULT 'user',
+                name TEXT DEFAULT '',
+                picture TEXT DEFAULT '',
+                added_by TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                last_login TEXT
+            );
             """
         )
     seed_if_empty()
@@ -959,3 +971,66 @@ def delete_historical_doc(doc_id: str) -> bool:
         conn.execute("DELETE FROM historical_items WHERE doc_id = ?", (doc_id,))
         cur = conn.execute("DELETE FROM historical_docs WHERE id = ?", (doc_id,))
         return cur.rowcount > 0
+
+
+# ----------------------------------------------------------------------------
+# Lista de acceso (inicio de sesión con Google)
+# ----------------------------------------------------------------------------
+
+def _user_row(r: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "email": r["email"],
+        "role": r["role"],
+        "name": r["name"] or "",
+        "picture": r["picture"] or "",
+        "addedBy": r["added_by"] or "",
+        "createdAt": r["created_at"],
+        "lastLogin": r["last_login"],
+    }
+
+
+def list_users() -> List[Dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM users ORDER BY role, email").fetchall()
+    return [_user_row(r) for r in rows]
+
+
+def get_user(email: str) -> Optional[Dict[str, Any]]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+    return _user_row(row) if row else None
+
+
+def save_user(email: str, role: str, added_by: str) -> Dict[str, Any]:
+    """Agrega o actualiza una cuenta en la lista de acceso."""
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO users (email, role, added_by, created_at) VALUES (?, ?, ?, ?)
+            ON CONFLICT(email) DO UPDATE SET role = excluded.role, added_by = excluded.added_by
+            """,
+            (email, role, added_by, utc_now()),
+        )
+    return get_user(email)  # type: ignore[return-value]
+
+
+def delete_user(email: str) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM users WHERE email = ?", (email,))
+        return cur.rowcount > 0
+
+
+def record_login(email: str, name: str, picture: str, env_admin: bool) -> None:
+    """Guarda nombre, foto y último acceso. Para administradores de ARCA_ADMINS crea la fila si falta."""
+    now = utc_now()
+    with get_conn() as conn:
+        updated = conn.execute(
+            "UPDATE users SET name = ?, picture = ?, last_login = ? WHERE email = ?",
+            (name, picture, now, email),
+        ).rowcount
+        if not updated and env_admin:
+            conn.execute(
+                "INSERT INTO users (email, role, name, picture, added_by, created_at, last_login) "
+                "VALUES (?, 'admin', ?, ?, 'env', ?, ?)",
+                (email, name, picture, now, now),
+            )

@@ -16,7 +16,9 @@
   .\deploy\deploy.ps1 -Setup -Domain arca.tudominio.com -UploadDb
 
 .EXAMPLE
-  # Actualizaciones posteriores (los datos del servidor no se tocan).
+  # Publicación manual (los datos del servidor no se tocan). Lo normal es publicar con git push:
+  # el servidor instala solo cada versión que pasa las pruebas en GitHub (ver deploy/README.md).
+  # Úsalo para cambios de sistema (servicios, respaldos) o si GitHub no está disponible.
   .\deploy\deploy.ps1
 #>
 param(
@@ -116,6 +118,7 @@ $remote = @(
   "rm ~/arca-release.tgz"
 )
 if ($Setup) { $remote += "sudo bash /opt/arca/deploy/setup-vm.sh $Domain ~/arca.env.upload" }
+else { $remote += "sudo bash /opt/arca/deploy/install-helpers.sh" }
 if ($UploadDb) {
   # Nunca sobrescribe datos del servidor: si ya hay base, se deja intacta.
   $remote += "if sudo test -f /var/lib/arca/upa_budgets.db; then echo 'Ya hay una base en el servidor; no se reemplaza.'; rm ~/upa_budgets.db; else sudo install -o arca -g arca -m 640 ~/upa_budgets.db /var/lib/arca/upa_budgets.db && rm ~/upa_budgets.db; fi"

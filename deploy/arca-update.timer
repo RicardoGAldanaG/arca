@@ -1,0 +1,11 @@
+# Revisa cada 3 minutos si hay una versión nueva de ARCA en GitHub.
+[Unit]
+Description=ARCA - revisa si hay una versión nueva publicada en GitHub
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=3min
+RandomizedDelaySec=20s
+
+[Install]
+WantedBy=timers.target

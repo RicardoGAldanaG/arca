@@ -15,12 +15,13 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, Optional
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 SERVER_DIR = Path(__file__).resolve().parent
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
+import auth
 import db
 import ingest
 import rag
@@ -33,6 +34,15 @@ DIST_DIR = SERVER_DIR.parent / "dist"
 # lo cual solo es aceptable en uso local (127.0.0.1). En producción siempre se define.
 AUTH_USER = os.environ.get("ARCA_USER", "arca")
 AUTH_PASSWORD = os.environ.get("ARCA_PASSWORD", "")
+
+
+def auth_mode() -> str:
+    """'google' (Firebase + lista de acceso), 'password' (solo HTTP Basic) u 'open' (uso local)."""
+    if auth.google_enabled():
+        return "google"
+    if AUTH_PASSWORD:
+        return "password"
+    return "open"
 
 
 def _budget_summary_csv(budget: Dict[str, Any]) -> str:
@@ -149,21 +159,48 @@ class BudgetHandler(BaseHTTPRequestHandler):
         # Keep server logs concise
         sys.stderr.write(f"[api] {self.address_string()} - {format % args}\n")
 
-    def _authorized(self) -> bool:
-        """Valida HTTP Basic cuando hay contraseña configurada; si falla, responde 401."""
-        if not AUTH_PASSWORD:
-            return True
+    user: Optional[Dict[str, Any]] = None
+
+    def _basic_ok(self) -> Optional[bool]:
+        """None si no hay credenciales Basic; True/False según sean correctas."""
         header = self.headers.get("Authorization", "")
-        if header.startswith("Basic "):
-            try:
-                user, _, password = base64.b64decode(header[6:]).decode("utf-8").partition(":")
-            except (ValueError, UnicodeDecodeError):
-                user, password = "", ""
-            ok_user = hmac.compare_digest(user.encode(), AUTH_USER.encode())
-            ok_pass = hmac.compare_digest(password.encode(), AUTH_PASSWORD.encode())
-            if ok_user and ok_pass:
-                return True
-            time.sleep(1)  # frena intentos de fuerza bruta
+        if not AUTH_PASSWORD or not header.startswith("Basic "):
+            return None
+        try:
+            user, _, password = base64.b64decode(header[6:]).decode("utf-8").partition(":")
+        except (ValueError, UnicodeDecodeError):
+            user, password = "", ""
+        ok_user = hmac.compare_digest(user.encode(), AUTH_USER.encode())
+        ok_pass = hmac.compare_digest(password.encode(), AUTH_PASSWORD.encode())
+        if ok_user and ok_pass:
+            return True
+        time.sleep(1)  # frena intentos de fuerza bruta
+        return False
+
+    def _identify(self) -> Optional[Dict[str, Any]]:
+        """Quién hace la petición: sesión de Google, contraseña del servidor o uso local.
+
+        Con el acceso con Google activo la contraseña única deja de servir: así el navegador no
+        reutiliza credenciales guardadas de antes y cada persona entra con su propia cuenta.
+        """
+        mode = auth_mode()
+        if mode == "open":
+            return {"email": "", "name": "Uso local", "picture": "", "role": "admin", "via": "open"}
+        if mode == "google":
+            token = auth.cookie_value(self.headers.get("Cookie", ""))
+            email = auth.read_session(token) if token else None
+            if email and auth.role_for(email):
+                return auth.public_user(email)
+            return None
+        if self._basic_ok():
+            return {"email": "", "name": AUTH_USER, "picture": "", "role": "admin", "via": "password"}
+        return None
+
+    def _send_unauthorized(self) -> None:
+        if auth_mode() == "google":
+            # Sin WWW-Authenticate: la interfaz muestra su propia pantalla de inicio de sesión.
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "auth_required"})
+            return
         body = b"Se requiere usuario y contrasena."
         self.send_response(HTTPStatus.UNAUTHORIZED)
         self.send_header("WWW-Authenticate", 'Basic realm="ARCA", charset="UTF-8"')
@@ -171,20 +208,36 @@ class BudgetHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-        return False
+
+    def _authorized(self, admin: bool = False) -> bool:
+        """Exige una sesión válida (y rol de administrador si se pide); si no, responde 401/403."""
+        self.user = self._identify()
+        if self.user is None:
+            self._send_unauthorized()
+            return False
+        if admin and self.user.get("role") != "admin":
+            self._send_json(HTTPStatus.FORBIDDEN, {"error": "Solo un administrador puede hacer esto."})
+            return False
+        return True
+
+    def _is_https(self) -> bool:
+        return self.headers.get("X-Forwarded-Proto", "").lower() == "https"
 
     def _send_cors_headers(self) -> None:
-        # Con contraseña (producción) la app se sirve desde el mismo origen: no se habilita CORS.
-        if AUTH_PASSWORD:
+        # Fuera del uso local la app se sirve desde el mismo origen: no se habilita CORS.
+        if auth_mode() != "open":
             return
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
 
-    def _send_json(self, status: int, data: Any) -> None:
+    def _send_json(self, status: int, data: Any, headers: Optional[Dict[str, str]] = None) -> None:
         body = json.dumps(data).encode("utf-8")
         self.send_response(status)
         self._send_cors_headers()
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -209,20 +262,64 @@ class BudgetHandler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8"))
 
+    def _create_session(self) -> None:
+        """Cambia un ID token de Google (Firebase) por la cookie de sesión de ARCA."""
+        if auth_mode() != "google":
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "El inicio de sesión con Google no está activado."})
+            return
+        try:
+            body = self._read_json_body()
+        except Exception:
+            body = {}
+        info = auth.verify_id_token(str(body.get("idToken") or ""))
+        if not info:
+            time.sleep(1)
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "No se pudo validar tu cuenta de Google. Inténtalo de nuevo."})
+            return
+        email = info["email"]
+        if not auth.role_for(email):
+            self._send_json(HTTPStatus.FORBIDDEN, {"error": "not_allowed", "email": email})
+            return
+        db.record_login(email, info.get("name", ""), info.get("picture", ""), email in auth.env_admins())
+        cookie = auth.session_cookie(auth.issue_session(email), self._is_https())
+        self._send_json(HTTPStatus.OK, {"user": auth.public_user(email)}, {"Set-Cookie": cookie})
+
+    def _stamp_author(self, body: Dict[str, Any]) -> None:
+        """Registra quién guardó el presupuesto por última vez."""
+        if self.user and self.user.get("via") == "google":
+            body["updatedBy"] = self.user.get("email", "")
+            body["updatedByName"] = self.user.get("name", "")
+
     def do_OPTIONS(self) -> None:
         self.send_response(HTTPStatus.NO_CONTENT)
         self._send_cors_headers()
         self.end_headers()
 
     def do_GET(self) -> None:
-        if not self._authorized():
-            return
         parsed = urlparse(self.path)
         path = parsed.path
         query = parse_qs(parsed.query)
 
+        # Rutas públicas: configuración de inicio de sesión, estado del servidor y, con inicio
+        # de sesión con Google, la interfaz (que muestra su propia pantalla de acceso).
+        if path == "/api/auth/config":
+            self._send_json(HTTPStatus.OK, {"mode": auth_mode(), "firebase": auth.firebase_config()})
+            return
         if path == "/api/health":
             self._send_json(HTTPStatus.OK, {"status": "ok"})
+            return
+        if path == "/api/auth/me":
+            # Sin sesión responde user=null (no 401) para que la interfaz decida qué mostrar.
+            self._send_json(HTTPStatus.OK, {"user": self._identify()})
+            return
+        if auth_mode() == "google" and not path.startswith("/api/") and self._serve_static(path):
+            return
+
+        if not self._authorized(admin=path == "/api/users"):
+            return
+
+        if path == "/api/users":
+            self._send_json(HTTPStatus.OK, {"users": auth.access_list()})
             return
 
         if path == "/api/budgets":
@@ -303,33 +400,63 @@ class BudgetHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, res)
             return
 
-        # Serve static frontend if built
-        if not path.startswith("/api/") and DIST_DIR.exists():
-            rel = path.lstrip("/") or "index.html"
-            target = (DIST_DIR / rel).resolve()
-            if target.is_file() and str(target).startswith(str(DIST_DIR.resolve())):
-                ctype, _ = mimetypes.guess_type(str(target))
-                self._send_bytes(HTTPStatus.OK, ctype or "application/octet-stream", target.read_bytes())
-                return
-            index_file = DIST_DIR / "index.html"
-            if index_file.is_file():
-                self._send_bytes(HTTPStatus.OK, "text/html; charset=utf-8", index_file.read_bytes())
-                return
+        if not path.startswith("/api/") and self._serve_static(path):
+            return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
+    def _serve_static(self, path: str) -> bool:
+        """Sirve la interfaz compilada (dist/). Devuelve False si no existe."""
+        if not DIST_DIR.exists():
+            return False
+        rel = path.lstrip("/") or "index.html"
+        target = (DIST_DIR / rel).resolve()
+        if target.is_file() and target.is_relative_to(DIST_DIR.resolve()):
+            ctype, _ = mimetypes.guess_type(str(target))
+            self._send_bytes(HTTPStatus.OK, ctype or "application/octet-stream", target.read_bytes())
+            return True
+        index_file = DIST_DIR / "index.html"
+        if index_file.is_file():
+            self._send_bytes(HTTPStatus.OK, "text/html; charset=utf-8", index_file.read_bytes())
+            return True
+        return False
+
     def do_POST(self) -> None:
-        if not self._authorized():
-            return
         parsed = urlparse(self.path)
         path = parsed.path
+        if path == "/api/auth/logout":
+            self._send_json(HTTPStatus.OK, {"ok": True}, {"Set-Cookie": auth.clear_cookie(self._is_https())})
+            return
+        if path == "/api/auth/session":
+            self._create_session()
+            return
+
+        if not self._authorized(admin=path == "/api/users"):
+            return
         try:
             body = self._read_json_body()
         except Exception as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Invalid JSON: {exc}"})
             return
 
+        if path == "/api/users":
+            email = auth.normalize_email(str(body.get("email") or ""))
+            role = str(body.get("role") or "user")
+            if not auth.EMAIL_RE.match(email):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Escribe un correo válido."})
+                return
+            if role not in auth.ROLES:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Rol no válido."})
+                return
+            if email in auth.env_admins():
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Esa cuenta ya es administradora desde el servidor."})
+                return
+            db.save_user(email, role, self.user.get("email") or self.user.get("name") or "")
+            self._send_json(HTTPStatus.OK, {"users": auth.access_list()})
+            return
+
         if path == "/api/budgets":
+            self._stamp_author(body)
             saved = db.save_budget(body)
             self._send_json(HTTPStatus.CREATED, compute_budget(saved))
             return
@@ -431,6 +558,7 @@ class BudgetHandler(BaseHTTPRequestHandler):
 
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "budgets":
             body["id"] = parts[2]
+            self._stamp_author(body)
             saved = db.save_budget(body)
             self._send_json(HTTPStatus.OK, compute_budget(saved))
             return
@@ -451,10 +579,23 @@ class BudgetHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
     def do_DELETE(self) -> None:
-        if not self._authorized():
-            return
         parsed = urlparse(self.path)
         parts = [p for p in parsed.path.split("/") if p]
+        is_users = len(parts) == 3 and parts[:2] == ["api", "users"]
+        if not self._authorized(admin=is_users):
+            return
+
+        if is_users:
+            email = auth.normalize_email(unquote(parts[2]))
+            if email in auth.env_admins():
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Los administradores del servidor se cambian en su configuración."})
+                return
+            if email == self.user.get("email"):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "No puedes quitarte el acceso a ti mismo."})
+                return
+            ok = db.delete_user(email)
+            self._send_json(HTTPStatus.OK if ok else HTTPStatus.NOT_FOUND, {"users": auth.access_list()})
+            return
         if len(parts) == 3 and parts[0] == "api":
             resource, item_id = parts[1], parts[2]
             if resource == "budgets":
@@ -480,10 +621,12 @@ class BudgetHandler(BaseHTTPRequestHandler):
 
 def run_server(port: int = 8000, host: str = "127.0.0.1") -> None:
     db.init_db()
-    if host not in ("127.0.0.1", "localhost", "::1") and not AUTH_PASSWORD:
-        print("AVISO: el servidor escucha fuera de este equipo sin ARCA_PASSWORD; cualquiera en la red puede ver y editar.", flush=True)
+    mode = auth_mode()
+    if host not in ("127.0.0.1", "localhost", "::1") and mode == "open":
+        print("AVISO: el servidor escucha fuera de este equipo sin acceso protegido; cualquiera en la red puede ver y editar.", flush=True)
     server = ThreadingHTTPServer((host, port), BudgetHandler)
-    print(f"ARCA server listening on http://{host}:{port} (contrasena {'activa' if AUTH_PASSWORD else 'desactivada'})", flush=True)
+    labels = {"google": "Google + lista de acceso", "password": "contrasena", "open": "sin proteccion (uso local)"}
+    print(f"ARCA server listening on http://{host}:{port} (acceso: {labels[mode]})", flush=True)
     server.serve_forever()
 
 

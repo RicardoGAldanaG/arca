@@ -7,22 +7,93 @@ import type {
   MemorySearchResponse,
   UpaTemplate,
 } from '../types/budget';
+import type { AccessEntry, AuthConfig, AuthUser, UserRole } from '../types/auth';
 
 const API_BASE = '/api';
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+/** Evento global: la sesión venció o la cuenta perdió el acceso (la app vuelve al inicio de sesión). */
+export const UNAUTHORIZED_EVENT = 'arca:unauthorized';
+
+/** Error HTTP con el código y el cuerpo JSON (si lo hay) de la respuesta. */
+export class ApiError extends Error {
+  status: number;
+  data: Record<string, unknown> | null;
+
+  constructor(status: number, message: string, data: Record<string, unknown> | null) {
+    super(message);
+    this.status = status;
+    this.data = data;
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit, opts: { silent401?: boolean } = {}): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
+    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
     ...init,
   });
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(text || `Request failed (${res.status})`);
+    let data: Record<string, unknown> | null = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = null;
+    }
+    if (res.status === 401 && !opts.silent401) {
+      window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+    }
+    const message = typeof data?.error === 'string' ? data.error : text || `Request failed (${res.status})`;
+    throw new ApiError(res.status, message, data);
   }
   return res.json() as Promise<T>;
 }
 
 export const api = {
+  async authConfig(): Promise<AuthConfig> {
+    return request<AuthConfig>('/auth/config', undefined, { silent401: true });
+  },
+
+  /** Usuario de la sesión actual, o null si no hay sesión. */
+  async me(): Promise<AuthUser | null> {
+    const data = await request<{ user: AuthUser | null }>('/auth/me', undefined, { silent401: true });
+    return data.user;
+  },
+
+  /** Cambia el ID token de Google por la sesión de ARCA (cookie). */
+  async createSession(idToken: string): Promise<AuthUser> {
+    const data = await request<{ user: AuthUser }>(
+      '/auth/session',
+      { method: 'POST', body: JSON.stringify({ idToken }) },
+      { silent401: true }
+    );
+    return data.user;
+  },
+
+  async logout(): Promise<void> {
+    await request('/auth/logout', { method: 'POST' }, { silent401: true });
+  },
+
+  async listAccess(): Promise<AccessEntry[]> {
+    const data = await request<{ users: AccessEntry[] }>('/users');
+    return data.users;
+  },
+
+  async grantAccess(email: string, role: UserRole): Promise<AccessEntry[]> {
+    const data = await request<{ users: AccessEntry[] }>('/users', {
+      method: 'POST',
+      body: JSON.stringify({ email, role }),
+    });
+    return data.users;
+  },
+
+  async revokeAccess(email: string): Promise<AccessEntry[]> {
+    const data = await request<{ users: AccessEntry[] }>(`/users/${encodeURIComponent(email)}`, {
+      method: 'DELETE',
+    });
+    return data.users;
+  },
+
   async listBudgets(): Promise<ComputedBudget[]> {
     const data = await request<{ budgets: ComputedBudget[] }>('/budgets');
     return data.budgets;

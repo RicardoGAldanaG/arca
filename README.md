@@ -47,12 +47,20 @@ C:\Users\aldan\AppData\Local\Programs\Python\Python313\python.exe -m unittest di
 
 ## Publicar en internet
 
-Para usar ARCA desde otros dispositivos (Google Cloud + tu dominio, con HTTPS y contraseña), sigue
-[deploy/README.md](deploy/README.md). Variables del servidor:
+Para usar ARCA desde otros dispositivos (Google Cloud + tu dominio, con HTTPS), sigue
+[deploy/README.md](deploy/README.md). Una vez instalado, **publicar es hacer `git push` a `main`**:
+GitHub Actions prueba el cambio y el servidor instala la versión nueva en unos minutos.
+
+Variables del servidor:
 
 | Variable | Uso | Predeterminado |
 |---|---|---|
-| `ARCA_PASSWORD` | Activa el acceso con usuario y contraseña (HTTP Basic) | vacía: sin contraseña, solo para uso local |
-| `ARCA_USER` | Usuario de acceso | `arca` |
+| `ARCA_FIREBASE_API_KEY`, `ARCA_FIREBASE_AUTH_DOMAIN`, `ARCA_FIREBASE_PROJECT_ID`, `ARCA_FIREBASE_APP_ID` | Activan el inicio de sesión con Google (Firebase Authentication). Con ellas, solo entran las cuentas de la lista de acceso | vacías: sin Google |
+| `ARCA_ADMINS` | Correos de administradores, separados por coma. Siempre tienen acceso y administran la lista desde **Accesos** | vacía |
+| `ARCA_PASSWORD` | Contraseña única (HTTP Basic). Solo se usa si no está activo el acceso con Google | vacía: sin contraseña, solo para uso local |
+| `ARCA_USER` | Usuario de la contraseña única | `arca` |
 | `HOST` / `PORT` | Dirección y puerto donde escucha | `127.0.0.1` / `8000` |
 | `UPA_DB_PATH` | Ruta de la base SQLite | `data/upa_budgets.db` |
+| `GEMINI_API_KEY` | Extracción con IA en Memoria RAG (opcional) | vacía: extracción sin IA |
+
+Sin ninguna de estas variables (uso local), ARCA abre directo, sin inicio de sesión.

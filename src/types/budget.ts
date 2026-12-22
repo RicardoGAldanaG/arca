@@ -161,6 +161,9 @@ export interface Budget {
   marketSource?: string;
   sections: BudgetSection[];
   updatedAt?: string;
+  /** Correo y nombre de quien guardó por última vez (con inicio de sesión con Google). */
+  updatedBy?: string;
+  updatedByName?: string;
   summary?: BudgetSummary;
 }
 

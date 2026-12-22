@@ -1,0 +1,17 @@
+# Publicación automática de ARCA (ver deploy/update.sh). La activa arca-update.timer.
+[Unit]
+Description=ARCA - instala la versión más reciente publicada en GitHub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/arca-update
+StateDirectory=arca-update
+StateDirectoryMode=0700
+
+# Endurecimiento: solo puede escribir donde instala la app y en la carpeta de datos (respaldo previo).
+ProtectSystem=strict
+ReadWritePaths=/opt -/var/lib/arca
+ProtectHome=true
+PrivateTmp=true

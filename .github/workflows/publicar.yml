@@ -1,0 +1,71 @@
+# Prueba cada cambio y, en main, publica el paquete que el servidor instala solo (deploy/update.sh).
+# Una sola versión: lo que llega a main desde cualquier lugar (esta PC, AI Studio, GitHub) pasa por
+# las mismas pruebas y, si pasan, queda publicado como la release "Latest".
+name: Probar y publicar
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**/*.md']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publicar-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  probar:
+    name: Compilar y probar
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24 # la prueba de paridad importa .ts directamente (Node >= 23.6)
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11' # la misma versión que trae Debian 12 en el servidor
+      - name: Pruebas del servidor
+        run: python -m unittest discover -s server -p "test_*.py"
+      - name: Empaquetar
+        run: |
+          tar -czf arca.tar.gz --exclude=__pycache__ --exclude='test_*.py' --exclude=_testdb.py server dist deploy
+          sha256sum arca.tar.gz > arca.tar.gz.sha256
+      - uses: actions/upload-artifact@v7
+        with:
+          name: arca
+          path: |
+            arca.tar.gz
+            arca.tar.gz.sha256
+          retention-days: 7
+
+  publicar:
+    name: Publicar versión
+    needs: probar
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: arca
+      - name: Crear la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="v$(date -u +%Y.%m.%d-%H%M)-${GITHUB_SHA::7}"
+          gh release create "$TAG" arca.tar.gz arca.tar.gz.sha256 \
+            --target "$GITHUB_SHA" --title "$TAG" --latest \
+            --notes "Publicada automáticamente desde el commit ${GITHUB_SHA}. El servidor la instala en unos minutos. Para regresar a una versión anterior, márcala como Latest."
+          # Conserva las 20 versiones más recientes; las demás se borran junto con su etiqueta.
+          gh release list --limit 200 --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[20:] | .[].tagName' |
+            while read -r old; do gh release delete "$old" --cleanup-tag --yes; done

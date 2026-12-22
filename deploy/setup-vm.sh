@@ -1,5 +1,6 @@
 #!/bin/bash
-# Prepara una VM Debian 12 para ARCA: Python, Caddy (HTTPS automático), servicio y respaldos.
+# Prepara una VM Debian 12 para ARCA: Python, Caddy (HTTPS automático), servicio, respaldos y
+# publicación automática desde GitHub (ver install-helpers.sh y update.sh).
 # Uso (en la VM, como root):  sudo bash setup-vm.sh arca.tudominio.com [archivo-de-credenciales]
 # Las credenciales se guardan en /etc/arca/arca.env (permisos 600).
 set -euo pipefail
@@ -48,9 +49,7 @@ UPA_DB_PATH=/var/lib/arca/upa_budgets.db
 ENV
 fi
 
-install -m 644 "$HERE/arca.service" /etc/systemd/system/arca.service
-install -m 755 "$HERE/backup.sh" /usr/local/bin/arca-backup
-echo "15 3 * * * arca /usr/local/bin/arca-backup" > /etc/cron.d/arca-backup
+bash "$HERE/install-helpers.sh"
 
 cat > /etc/caddy/Caddyfile <<CADDY
 $DOMAIN {
@@ -59,13 +58,13 @@ $DOMAIN {
 	header {
 		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options nosniff
-		Referrer-Policy same-origin
+		# Firebase (inicio de sesión con Google) necesita conocer el origen de la página.
+		Referrer-Policy strict-origin-when-cross-origin
 	}
 }
 CADDY
 
-systemctl daemon-reload
-systemctl enable arca caddy
+systemctl enable caddy
 systemctl restart caddy
 # ARCA se arranca desde deploy.ps1, después de subir (si se pidió) la base de datos existente.
 echo "Listo. Cuando el DNS de $DOMAIN apunte a esta VM, abre https://$DOMAIN"

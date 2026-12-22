@@ -18,6 +18,7 @@ import { HistoricalMemory } from './components/HistoricalMemory';
 import { QuotePreview } from './components/QuotePreview';
 import { TemplatesManager } from './components/TemplatesManager';
 import { UnitConverter } from './components/UnitConverter';
+import { UserMenu } from './components/UserMenu';
 import { api } from './lib/api';
 import { computeBudget, formatMoney, uid } from './lib/pricing';
 import type {
@@ -30,6 +31,7 @@ import type {
   MemoryMatch,
   UpaTemplate,
 } from './types/budget';
+import type { AuthUser } from './types/auth';
 
 const DEFAULT_COMPANY: CompanyProfile = {
   name: 'ARCA Ingeniería y Costos',
@@ -52,7 +54,22 @@ const DOMAIN_LABELS: Record<DomainType, string> = {
 
 type NavView = 'budgets' | 'catalog' | 'templates' | 'memory' | 'converter';
 
-export function App() {
+interface AppProps {
+  /** Usuario con sesión de Google (null en uso local o con contraseña del servidor). */
+  user?: AuthUser | null;
+  onLogout?: () => void;
+}
+
+function formatEditedBy(b: Budget): string {
+  const who = b.updatedByName || b.updatedBy;
+  if (!who) return '';
+  const date = b.updatedAt ? new Date(b.updatedAt) : null;
+  const when =
+    date && !Number.isNaN(date.getTime()) ? ` · ${date.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' })}` : '';
+  return `Editado por ${who.split(' ')[0]}${when}`;
+}
+
+export function App({ user = null, onLogout }: AppProps = {}) {
   const [view, setView] = useState<NavView>('budgets');
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [activeBudgetId, setActiveBudgetId] = useState<string | null>(null);
@@ -432,9 +449,9 @@ export function App() {
             <ArcaWordmark className="text-[20px] text-slate-900 dark:text-white sm:text-[22px]" />
           </button>
 
-          {/* En pantallas chicas la navegación pasa a la barra inferior */}
-          <nav className="hidden h-full min-w-0 flex-1 items-stretch justify-center gap-6 md:flex">
-            {navItems.map(({ id, label, count }) => {
+          {/* En celular y tableta la navegación pasa a la barra inferior */}
+          <nav className="hidden h-full min-w-0 flex-1 items-stretch justify-center gap-6 lg:flex">
+            {navItems.map(({ id, label, short, count }) => {
               const active = view === id;
               return (
                 <button
@@ -449,7 +466,8 @@ export function App() {
                       : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                   }`}
                 >
-                  <span>{label}</span>
+                  <span className="xl:hidden">{short}</span>
+                  <span className="hidden xl:inline">{label}</span>
                   {count !== undefined && <span className="num text-xs text-slate-400">{count}</span>}
                   <span
                     className={`absolute inset-x-2 bottom-0 h-0.5 rounded-full bg-sky-500 transition-opacity ${
@@ -461,7 +479,7 @@ export function App() {
             })}
           </nav>
 
-          <div className="flex-1 md:hidden" />
+          <div className="flex-1 lg:hidden" />
           <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
@@ -474,16 +492,17 @@ export function App() {
             </button>
             <button type="button" onClick={createNewBudget} className="btn btn-accent" aria-label="Nuevo presupuesto">
               <Plus className="h-4 w-4" />
-              <span className="hidden sm:inline">Nuevo presupuesto</span>
+              <span className="hidden sm:inline lg:hidden xl:inline">Nuevo presupuesto</span>
             </button>
+            {user && onLogout && <UserMenu user={user} onLogout={onLogout} />}
           </div>
         </div>
       </header>
 
-      {/* Barra de navegación inferior (celular y tableta chica) */}
+      {/* Barra de navegación inferior (celular y tableta) */}
       <nav
         aria-label="Secciones"
-        className="fixed inset-x-0 bottom-0 z-30 border-t border-white/70 bg-white/85 pb-[env(safe-area-inset-bottom)] shadow-[0_-10px_30px_-18px_rgb(15_23_42/0.35)] backdrop-blur-xl backdrop-saturate-150 dark:border-slate-800 dark:bg-slate-900/90 md:hidden"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-white/70 bg-white/85 pb-[env(safe-area-inset-bottom)] shadow-[0_-10px_30px_-18px_rgb(15_23_42/0.35)] backdrop-blur-xl backdrop-saturate-150 dark:border-slate-800 dark:bg-slate-900/90 lg:hidden"
       >
         <div className="mx-auto grid h-16 max-w-lg grid-cols-5">
           {navItems.map(({ id, short, icon: Icon }) => {
@@ -515,14 +534,14 @@ export function App() {
       {toast && (
         <div
           role="status"
-          className="panel-dark fixed bottom-24 left-1/2 z-50 -translate-x-1/2 rounded-full px-5 py-3 text-sm font-medium md:bottom-6"
+          className="panel-dark fixed bottom-24 left-1/2 z-50 -translate-x-1/2 rounded-full px-5 py-3 text-sm font-medium lg:bottom-6"
         >
           {toast}
         </div>
       )}
 
       {/* Contenido principal */}
-      <div className="mx-auto max-w-[1440px] px-4 pt-6 pb-28 sm:px-8 sm:pt-8 md:pb-8">
+      <div className="mx-auto max-w-[1440px] px-4 pt-6 pb-28 sm:px-8 sm:pt-8 lg:pb-8">
         {loading ? (
           <div className="card p-16 text-center text-sm text-slate-500">
             Cargando presupuestos, plantillas APU y catálogo de insumos…
@@ -646,6 +665,9 @@ export function App() {
                       <div className="mt-1 truncate text-xs text-slate-500">
                         {b.code} · {b.clientCompany || b.clientName || 'Sin cliente'}
                       </div>
+                      {formatEditedBy(b) && (
+                        <div className="mt-0.5 truncate text-[11px] text-slate-400">{formatEditedBy(b)}</div>
+                      )}
                       <div className="num mt-4 text-lg font-bold text-slate-900">
                         {formatMoney(comp.summary.grandTotal, b.currency)}
                       </div>
