@@ -1141,7 +1141,7 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
         <button
           type="button"
           onClick={addSection}
-          className="well flex w-full items-center justify-center gap-2 rounded-3xl border-2 border-dashed border-slate-300 py-6 text-sm font-semibold text-slate-500 transition hover:border-sky-500 hover:bg-white hover:text-slate-900"
+          className="well flex w-full items-center justify-center gap-2 rounded-3xl border-2 border-dashed border-slate-300 py-6 text-sm font-semibold text-slate-500 transition hover:border-sky-500 hover:bg-white hover:text-slate-900 dark:hover:text-white"
         >
           <FolderPlus className="h-4 w-4" />
           Agregar sección / capítulo
