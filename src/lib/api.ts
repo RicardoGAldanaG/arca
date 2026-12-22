@@ -8,6 +8,7 @@ import type {
   UpaTemplate,
 } from '../types/budget';
 import type { AccessEntry, AuthConfig, AuthUser, UserRole } from '../types/auth';
+import type { TakeoffConfig, TakeoffRequest, TakeoffResult } from '../types/takeoff';
 
 /**
  * Vista previa de AI Studio: ahí no corre el servidor de ARCA (Python), así que la interfaz consulta
@@ -286,5 +287,18 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ query, uom, limit }),
     });
+  },
+
+  async takeoffConfig(): Promise<TakeoffConfig> {
+    return request<TakeoffConfig>('/takeoff/config');
+  },
+
+  async saveTakeoffRules(rules: string): Promise<TakeoffConfig> {
+    return request<TakeoffConfig>('/takeoff/rules', { method: 'PUT', body: JSON.stringify({ rules }) });
+  },
+
+  /** Lee un plano o imagen con IA, interpreta un modelo medido o solo busca precios (según mode). */
+  async analyzeTakeoff(body: TakeoffRequest, signal?: AbortSignal): Promise<TakeoffResult> {
+    return request<TakeoffResult>('/takeoff/analyze', { method: 'POST', body: JSON.stringify(body), signal });
   },
 };

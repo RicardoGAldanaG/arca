@@ -120,6 +120,14 @@ def init_db() -> None:
                 created_at TEXT NOT NULL,
                 last_login TEXT
             );
+
+            -- Ajustes compartidos del equipo (por ejemplo, las reglas del asistente de cuantificación).
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                updated_by TEXT DEFAULT ''
+            );
             """
         )
     seed_if_empty()
@@ -1034,3 +1042,24 @@ def record_login(email: str, name: str, picture: str, env_admin: bool) -> None:
                 "VALUES (?, 'admin', ?, ?, 'env', ?, ?)",
                 (email, name, picture, now, now),
             )
+
+
+def get_setting(key: str) -> Optional[Dict[str, Any]]:
+    """Devuelve {key, value, updated_at, updated_by} o None si el ajuste no existe."""
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT key, value, updated_at, updated_by FROM settings WHERE key = ?", (key,)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def set_setting(key: str, value: str, updated_by: str = "") -> Dict[str, Any]:
+    now = utc_now()
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, "
+            "updated_by = excluded.updated_by",
+            (key, value, now, updated_by),
+        )
+    return {"key": key, "value": value, "updated_at": now, "updated_by": updated_by}

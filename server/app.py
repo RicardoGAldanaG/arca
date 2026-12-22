@@ -23,8 +23,10 @@ if str(SERVER_DIR) not in sys.path:
 
 import auth
 import db
+import gemini
 import ingest
 import rag
+import takeoff
 from pricing import compute_budget, round_money
 from xlsx_export import build_budget_xlsx
 
@@ -316,6 +318,31 @@ class BudgetHandler(BaseHTTPRequestHandler):
         cookie = auth.session_cookie(auth.issue_session(email), self._is_https())
         self._send_json(HTTPStatus.OK, {"user": auth.public_user(email)}, {"Set-Cookie": cookie})
 
+    def _takeoff_analyze(self, body: Dict[str, Any]) -> None:
+        """Lee un plano, imagen o resumen de modelo y sugiere partidas con precios de la Memoria."""
+        started = time.time()
+        templates = db.list_templates()
+        catalog = db.list_catalog()
+        rules = (db.get_setting(takeoff.RULES_KEY) or {}).get("value", "")
+        try:
+            result = takeoff.analyze(body, rules=rules, templates=templates, catalog=catalog)
+        except takeoff.TakeoffError as exc:
+            self._send_json(exc.status, {"error": str(exc)})
+            return
+        except gemini.GeminiError as exc:
+            self._send_json(exc.status, {"error": str(exc), "ai": True})
+            return
+        if body.get("withPrices", True) and result["items"]:
+            takeoff.attach_prices(
+                result["items"],
+                historical_items=db.list_historical_items(),
+                budgets=[compute_budget(b) for b in db.list_budgets()],
+                templates=templates,
+                catalog=catalog,
+            )
+        result["elapsedMs"] = int((time.time() - started) * 1000)
+        self._send_json(HTTPStatus.OK, result)
+
     def _stamp_author(self, body: Dict[str, Any]) -> None:
         """Registra quién guardó el presupuesto por última vez."""
         if self.user and self.user.get("via") == "google":
@@ -357,6 +384,10 @@ class BudgetHandler(BaseHTTPRequestHandler):
         if path == "/api/budgets":
             budgets = [compute_budget(b) for b in db.list_budgets()]
             self._send_json(HTTPStatus.OK, {"budgets": budgets})
+            return
+
+        if path == "/api/takeoff/config":
+            self._send_json(HTTPStatus.OK, takeoff.config(db.get_setting(takeoff.RULES_KEY)))
             return
 
         if path.startswith("/api/budgets/"):
@@ -469,6 +500,10 @@ class BudgetHandler(BaseHTTPRequestHandler):
             body = self._read_json_body()
         except Exception as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Invalid JSON: {exc}"})
+            return
+
+        if path == "/api/takeoff/analyze":
+            self._takeoff_analyze(body)
             return
 
         if path == "/api/users":
@@ -586,6 +621,16 @@ class BudgetHandler(BaseHTTPRequestHandler):
             body = self._read_json_body()
         except Exception as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Invalid JSON: {exc}"})
+            return
+
+        if parsed.path == "/api/takeoff/rules":
+            rules = str(body.get("rules") or "").strip()
+            if len(rules) > takeoff.MAX_RULES:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Las reglas no pueden pasar de {takeoff.MAX_RULES} caracteres."})
+                return
+            who = (self.user or {}).get("email") or (self.user or {}).get("name") or ""
+            db.set_setting(takeoff.RULES_KEY, rules, who)
+            self._send_json(HTTPStatus.OK, takeoff.config(db.get_setting(takeoff.RULES_KEY)))
             return
 
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "budgets":

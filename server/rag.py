@@ -6,7 +6,7 @@ import re
 import statistics
 import unicodedata
 from collections import Counter
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 STOPWORDS = {
     "de", "del", "la", "las", "el", "los", "un", "una", "unos", "unas",
@@ -90,7 +90,8 @@ def _build_corpus_records(
             for it in sec.get("items", []):
                 comp = it.get("computed") or {}
                 u_price = float(comp.get("netUnitPrice") if comp.get("netUnitPrice") is not None else (comp.get("unitPrice") or it.get("simpleUnitCost") or 0))
-                u_cost = float(comp.get("totalUnitCost") or comp.get("directUnitCost") or it.get("simpleUnitCost") or 0)
+                # Costo directo, como en plantillas y catálogo: los indirectos los pone el presupuesto que lo reutiliza.
+                u_cost = float(comp.get("directUnitCost") or comp.get("totalUnitCost") or it.get("simpleUnitCost") or 0)
                 search_text = " ".join(
                     filter(None, [it.get("code"), it.get("name"), it.get("description"), sec.get("title"), b.get("title"), b.get("clientCompany")])
                 )
@@ -178,8 +179,6 @@ def search_memory(
     uom_filter: str = "",
 ) -> Dict[str, Any]:
     records = _build_corpus_records(historical_items, budgets, templates, catalog)
-    q_tokens = tokenize(query)
-    q_trigrams = char_trigrams(query)
     q_norm = normalize_text(query)
 
     if not q_norm:
@@ -190,12 +189,60 @@ def search_memory(
             r["score"] = 1.0
         return {"results": recent, "priceStats": None, "corpusSize": len(records)}
 
-    # BM25 sobre el corpus
+    top = _rank(records, _corpus_stats(records), query, uom_filter)[:limit]
+
+    prices = [r["unitPrice"] for r in top if r["unitPrice"] > 0]
+    price_stats = None
+    if prices:
+        price_stats = {
+            "count": len(prices),
+            "min": round(min(prices), 2),
+            "avg": round(statistics.mean(prices), 2),
+            "median": round(statistics.median(prices), 2),
+            "max": round(max(prices), 2),
+        }
+
+    return {
+        "results": top,
+        "priceStats": price_stats,
+        "corpusSize": len(records),
+    }
+
+
+def search_many(
+    queries: List[Tuple[str, str]],
+    historical_items: List[Dict[str, Any]],
+    budgets: List[Dict[str, Any]],
+    templates: List[Dict[str, Any]],
+    catalog: List[Dict[str, Any]],
+    limit: int = 3,
+) -> List[List[Dict[str, Any]]]:
+    """Busca varias (consulta, unidad) armando el corpus una sola vez. Devuelve una lista de resultados por consulta."""
+    records = _build_corpus_records(historical_items, budgets, templates, catalog)
+    stats = _corpus_stats(records)
+    out: List[List[Dict[str, Any]]] = []
+    for query, uom in queries:
+        out.append(_rank(records, stats, query, uom)[:limit] if normalize_text(query) else [])
+    return out
+
+
+def _corpus_stats(records: List[Dict[str, Any]]) -> Tuple[int, Counter, float]:
     n_docs = max(1, len(records))
     df: Counter[str] = Counter()
     for rec in records:
         df.update(set(rec["tokens"]))
     avg_len = sum(len(rec["tokens"]) for rec in records) / n_docs if records else 1.0
+    return n_docs, df, avg_len
+
+
+def _rank(
+    records: List[Dict[str, Any]], stats: Tuple[int, Counter, float], query: str, uom_filter: str = ""
+) -> List[Dict[str, Any]]:
+    """BM25 + similitud de trigramas + bonos; devuelve los registros que coinciden, del mejor al peor."""
+    n_docs, df, avg_len = stats
+    q_tokens = tokenize(query)
+    q_trigrams = char_trigrams(query)
+    q_norm = normalize_text(query)
     k1 = 1.5
     b = 0.75
 
@@ -235,21 +282,4 @@ def search_memory(
             scored.append(item_out)
 
     scored.sort(key=lambda r: r["score"], reverse=True)
-    top = scored[:limit]
-
-    prices = [r["unitPrice"] for r in top if r["unitPrice"] > 0]
-    price_stats = None
-    if prices:
-        price_stats = {
-            "count": len(prices),
-            "min": round(min(prices), 2),
-            "avg": round(statistics.mean(prices), 2),
-            "median": round(statistics.median(prices), 2),
-            "max": round(max(prices), 2),
-        }
-
-    return {
-        "results": top,
-        "priceStats": price_stats,
-        "corpusSize": len(records),
-    }
+    return scored

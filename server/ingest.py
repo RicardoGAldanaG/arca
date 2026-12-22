@@ -19,6 +19,8 @@ import zipfile
 import zlib
 from typing import Any, Dict, List, Optional, Tuple
 
+import gemini
+
 
 UOM_ALIASES = {
     "m2": "m2", "m²": "m2", "sqm": "m2", "mt2": "m2", "metros cuadrados": "m2",
@@ -601,10 +603,9 @@ def _extract_items_from_pdf_lines(lines: List[str]) -> Tuple[List[Dict[str, Any]
     return items, meta
 
 
-def _extract_pdf_with_gemini(data: bytes, filename: str, api_key: str) -> Optional[Dict[str, Any]]:
-    """Usa Gemini REST API (si hay GEMINI_API_KEY) para extraer PDFs escaneados o complejos."""
-    model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+def _extract_pdf_with_gemini(data: bytes, filename: str) -> Optional[Dict[str, Any]]:
+    """Usa Gemini (si hay GEMINI_API_KEY) para extraer PDFs escaneados o complejos."""
+    model = gemini.model_for("rapido")
     prompt = (
         "Extrae la estructura de este presupuesto o cotización en JSON estricto con las llaves: "
         "title (string), client (string), currency (string de 3 letras, ej. MXN o USD), "
@@ -613,28 +614,11 @@ def _extract_pdf_with_gemini(data: bytes, filename: str, api_key: str) -> Option
         "components (array opcional de insumos con category en [material,labor,equipment,subcontract], code, name, uom, quantity, wastePct, unitCost)). "
         "No inventes partidas ni precios que no aparezcan en el documento."
     )
-    payload = {
-        "contents": [
-            {
-                "parts": [
-                    {"inline_data": {"mime_type": "application/pdf", "data": base64.b64encode(data).decode("ascii")}},
-                    {"text": prompt},
-                ]
-            }
-        ],
-        "generationConfig": {"response_mime_type": "application/json", "temperature": 0.1},
-    }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
+    parts = [gemini.inline_part("application/pdf", base64.b64encode(data).decode("ascii")), {"text": prompt}]
     try:
-        with urllib.request.urlopen(req, timeout=45) as resp:
-            result = json.loads(resp.read().decode("utf-8"))
-        text = result["candidates"][0]["content"]["parts"][0]["text"]
-        parsed = json.loads(text)
+        parsed = gemini.generate_json(parts, model=model, timeout=90)["data"]
+        if not isinstance(parsed, dict):
+            return None
         raw_items = parsed.get("items") or []
         norm_items = []
         for idx, it in enumerate(raw_items, start=1):
@@ -674,9 +658,8 @@ def _extract_pdf_with_gemini(data: bytes, filename: str, api_key: str) -> Option
 
 
 def parse_pdf_budget(data: bytes, filename: str) -> Dict[str, Any]:
-    api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
-    if api_key:
-        ai_res = _extract_pdf_with_gemini(data, filename, api_key)
+    if gemini.enabled():
+        ai_res = _extract_pdf_with_gemini(data, filename)
         if ai_res and ai_res.get("items"):
             return ai_res
 

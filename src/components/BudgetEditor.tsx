@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { lazy, Suspense, useMemo, useState } from 'react';
 import {
   BookmarkCheck,
   Brain,
@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Copy,
   Download,
+  DraftingCompass,
   FileSpreadsheet,
   FileText,
   FolderPlus,
@@ -40,6 +41,9 @@ import type {
 import { QuoteIndicators } from './QuoteIndicators';
 import { RagAssistModal } from './RagAssistModal';
 import { UpaDrawer } from './UpaDrawer';
+
+// Se descarga solo al abrir «Desde plano»: así el paquete principal no carga sus lectores ni textos.
+const PlanTakeoffModal = lazy(() => import('./PlanTakeoffModal').then((m) => ({ default: m.PlanTakeoffModal })));
 
 interface BudgetEditorProps {
   budget: Budget;
@@ -82,6 +86,7 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
 }) => {
   const [showSettings, setShowSettings] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
+  const [showTakeoff, setShowTakeoff] = useState(false);
   const [templateTargetSection, setTemplateTargetSection] = useState<string | null>(null);
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
   const [activeUpaRef, setActiveUpaRef] = useState<{ sectionId: string; itemId: string } | null>(null);
@@ -455,6 +460,12 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
             >
               <Brain className="h-3.5 w-3.5 text-violet-600" />
               Histórico RAG
+            </button>
+          )}
+          {!PREVIEW_MODE && (
+            <button type="button" onClick={() => setShowTakeoff(true)} className="btn btn-soft btn-sm">
+              <DraftingCompass className="h-3.5 w-3.5 text-sky-600" />
+              Desde plano
             </button>
           )}
 
@@ -1081,6 +1092,20 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
           onSaveAsTemplate={(it) => onSaveAsTemplate(it)}
           onClose={() => setActiveUpaRef(null)}
         />
+      )}
+
+      {/* Cuantificación desde plano, modelo 3D o imagen */}
+      {showTakeoff && (
+        <Suspense fallback={null}>
+          <PlanTakeoffModal
+            budget={budget}
+            onApply={(next) => {
+              onChange(next);
+              setShowTakeoff(false);
+            }}
+            onClose={() => setShowTakeoff(false)}
+          />
+        </Suspense>
       )}
 
       {/* Asistente RAG sobre Memoria Histórica */}
