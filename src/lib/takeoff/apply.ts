@@ -34,6 +34,11 @@ export function rowsFromItems(items: TakeoffItem[], prefix: string): TakeoffRow[
   }));
 }
 
+/** El material se comparó con el nombre anterior de la partida: al renombrarla deja de valer hasta buscar otra vez. */
+export function forgetMaterial(candidates: TakeoffCandidate[]): TakeoffCandidate[] {
+  return candidates.map((c) => ({ ...c, material: undefined }));
+}
+
 /** Plantillas APU y catálogo no guardan moneda: son precios de la empresa en la moneda con la que trabaja. */
 export function candidateCurrency(c: TakeoffCandidate, budgetCurrency: string): string {
   return c.sourceKind === 'historical' || c.sourceKind === 'budget' ? (c.currency || budgetCurrency).toUpperCase() : budgetCurrency;

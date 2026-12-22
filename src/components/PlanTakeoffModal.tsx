@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { formatMoney, UOM_OPTIONS } from '../lib/pricing';
-import { applyRows, candidateCost, candidateCurrency, chosen, foreignCurrencies, rowsFromItems, type TakeoffRow } from '../lib/takeoff/apply';
+import { applyRows, candidateCost, candidateCurrency, chosen, foreignCurrencies, forgetMaterial, rowsFromItems, type TakeoffRow } from '../lib/takeoff/apply';
 import { dxfUnit, parseDxf, summarizeDxf, type DxfRaw } from '../lib/takeoff/dxf';
 import { ACCEPT, binaryDxf, checkFile, decodeText, formatBytes, MAX_MEDIA_BYTES, prepareImage, toBase64, type TakeoffKind } from '../lib/takeoff/files';
 import { fmt, UNIT_LABELS, type LengthUnit, type UpAxis } from '../lib/takeoff/geometry';
@@ -218,6 +218,7 @@ export const PlanTakeoffModal: React.FC<PlanTakeoffModalProps> = ({ budget, onAp
         })),
       });
       if (seq !== pricingSeq.current) return;
+      const asked = new Map(sent.map((r) => [r.key, r.concept]));
       const found = new Map<string, TakeoffItem>();
       sent.forEach((r, i) => {
         const match = res.items.length === sent.length ? res.items[i] : res.items.find((x) => x.concept === r.concept.trim());
@@ -227,10 +228,14 @@ export const PlanTakeoffModal: React.FC<PlanTakeoffModalProps> = ({ budget, onAp
         prev.map((row) => {
           const match = found.get(row.key);
           if (!match) return row;
-          const candidates = match.candidates || [];
+          const refs = match.candidates || [];
+          const candidates = asked.get(row.key) === row.concept ? refs : forgetMaterial(refs);
           const current = row.choice >= 0 ? row.candidates[row.choice] : undefined;
           const kept = current ? candidates.findIndex((c) => c.id === current.id && c.sourceKind === current.sourceKind) : -1;
-          return { ...row, candidates, choice: kept >= 0 ? kept : (match.suggestedIndex ?? -1) };
+          // El precio elegido se respeta, salvo que la partida se haya renombrado y ya no sea del mismo material.
+          const renamed = current !== undefined && current.material === undefined;
+          const wrong = renamed && kept >= 0 && ['different', 'ref_unknown'].includes(candidates[kept].material || '');
+          return { ...row, candidates, choice: kept >= 0 && !wrong ? kept : (match.suggestedIndex ?? -1) };
         }),
       );
     } catch (err) {
@@ -762,7 +767,7 @@ export const PlanTakeoffModal: React.FC<PlanTakeoffModalProps> = ({ budget, onAp
                             <div className="grid grid-cols-[minmax(0,1fr)_6.5rem] gap-2 sm:grid-cols-[minmax(0,1fr)_7rem_6.5rem]">
                               <input
                                 value={row.concept}
-                                onChange={(e) => updateRow(row.key, { concept: e.target.value })}
+                                onChange={(e) => updateRow(row.key, { concept: e.target.value, candidates: forgetMaterial(row.candidates) })}
                                 className="field field-sm col-span-2 sm:col-span-1"
                                 aria-label="Concepto"
                               />
@@ -805,12 +810,24 @@ export const PlanTakeoffModal: React.FC<PlanTakeoffModalProps> = ({ budget, onAp
                                         c.unitCost > 0 ? '' : ' (precio de venta)'
                                       } · ${SOURCE_SHORT[c.sourceKind]}${
                                         sameUom(c.uom, row.uom) ? '' : ' · otra unidad'
-                                      }`}
+                                      }${c.material === 'different' ? ' · otro material' : ''}`}
                                     </option>
                                   ))}
                                 </select>
                                 {cand && cand.components.length > 0 && <span className="chip bg-sky-50 text-sky-700">{cand.components.length} insumos APU</span>}
                                 {cand && !sameUom(cand.uom, row.uom) && <span className="chip bg-amber-50 text-amber-700">Unidad distinta: {cand.uom}</span>}
+                                {cand && cand.material === undefined && (
+                                  <span className="chip bg-amber-50 text-amber-700">Cambió el nombre: busca precios otra vez</span>
+                                )}
+                                {cand?.material === 'different' && <span className="chip bg-amber-50 text-amber-700">Otro material</span>}
+                                {(cand?.material === 'item_unknown' || cand?.material === 'ref_unknown') && (
+                                  <span
+                                    className="chip bg-amber-50 text-amber-700"
+                                    title={cand.material === 'item_unknown' ? 'La partida no dice de qué material es' : 'La referencia no dice de qué material es'}
+                                  >
+                                    Confirma el material
+                                  </span>
+                                )}
                               </div>
                             ) : (
                               <div className="text-xs text-slate-400">

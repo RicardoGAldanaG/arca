@@ -17,6 +17,7 @@ import math
 from typing import Any, Dict, List, Optional
 
 import gemini
+import materials
 import rag
 from ingest import normalize_uom
 
@@ -27,8 +28,9 @@ MAX_NOTES = 2000
 MAX_RULES = 6000
 RULES_KEY = "takeoff_rules"
 MIN_PRICE_SCORE = 2.0
-#: Referencias de precio por partida.
+#: Referencias de precio por partida, elegidas entre las más parecidas de la Memoria.
 PRICE_CANDIDATES = 4
+PRICE_POOL = 30
 #: Secciones de respaldo que no ayudan a buscar precios (se comparan sin acentos).
 _GENERIC_SECTIONS = {"cuantificacion", "componentes del modelo", "elementos del plano", "superficies"}
 #: Palabras que no dicen qué trabajo es (para hallar el «núcleo» de un concepto).
@@ -73,7 +75,7 @@ Reglas:
 4. No inventes. Si no hay escala ni cotas, no calcules áreas ni longitudes: cuenta piezas y explica en "warnings" qué falta.
 5. "confidence": "alta" si sale de cotas o datos explícitos; "media" si se dedujo con la escala o medidas típicas; "baja" si es estimación visual.
 6. En fotos y renders identifica elementos, materiales y acabados. Solo estima medidas si hay una referencia de tamaño (puerta, azulejo, persona) y márcalas con confianza baja.
-7. Nombra cada concepto como partida de presupuesto, en español ("Muro de tablaroca 12.7 mm a 2 caras", "Piso porcelánico 60×60 cm"). Si un nombre del vocabulario de la empresa corresponde, úsalo tal cual.
+7. Nombra cada concepto como partida de presupuesto, en español ("Muro de tablaroca 12.7 mm a 2 caras", "Piso porcelánico 60×60 cm"). Incluye el material si el archivo lo dice o se ve con claridad; si no, no lo supongas. Si un nombre del vocabulario de la empresa corresponde al mismo trabajo y material, úsalo tal cual.
 8. En "section" propone el capítulo del presupuesto (Preliminares, Albañilería, Acabados, Carpintería, Instalación eléctrica, Mobiliario, etc.).
 9. Usa "space" cuando la cantidad sea de un espacio concreto y no repitas la misma cantidad dos veces.
 10. Responde solo con JSON que siga el esquema."""
@@ -274,11 +276,11 @@ def attach_prices(
     templates: List[Dict[str, Any]],
     catalog: List[Dict[str, Any]],
 ) -> None:
-    """Agrega a cada partida hasta 4 referencias de la Memoria y cuál conviene usar (misma unidad y buena coincidencia)."""
+    """Agrega a cada partida hasta 4 referencias de la Memoria y cuál conviene usar (misma unidad, trabajo y material)."""
     if not items:
         return
     corpus = (historical_items, budgets, templates, catalog)
-    ranked = rag.search_many([(it["concept"], it["uom"]) for it in items], *corpus, limit=PRICE_CANDIDATES)
+    ranked = rag.search_many([(it["concept"], it["uom"]) for it in items], *corpus, limit=PRICE_POOL)
     # Nombres medidos como «Áreas cerradas (capa AREAS)» casi no coinciden: se reintenta agregando la sección.
     retry = [
         i
@@ -289,17 +291,22 @@ def attach_prices(
     ]
     if retry:
         again = rag.search_many(
-            [(f'{items[i]["concept"]} {items[i]["section"]}', items[i]["uom"]) for i in retry], *corpus, limit=PRICE_CANDIDATES
+            [(f'{items[i]["concept"]} {items[i]["section"]}', items[i]["uom"]) for i in retry], *corpus, limit=PRICE_POOL
         )
         for i, found in zip(retry, again):
             if found and (not ranked[i] or found[0]["score"] > ranked[i][0]["score"]):
                 ranked[i] = found
-    for it, candidates in zip(items, ranked):
-        slim = [_slim_match(c) for c in candidates]
-        it["candidates"] = slim
+    for it, found in zip(items, ranked):
+        slim = [_slim_match(c) for c in found]
+        for c in slim:
+            c["material"] = materials.compare(it["concept"], c["name"], c["description"])
         section = str(it.get("section") or "")
         head = _heads(it["concept"]) or ([] if rag.normalize_text(section) in _GENERIC_SECTIONS else _heads(section))
-        it["suggestedIndex"] = _suggestion(slim, it["uom"], head[0] if head else "")
+        usable = _usable(slim, it["uom"], head[0] if head else "")
+        # Las que sirven van primero: así no las tapan otras parecidas de otro material.
+        order = usable + [i for i in range(len(slim)) if i not in usable]
+        it["candidates"] = [slim[i] for i in order[:PRICE_CANDIDATES]]
+        it["suggestedIndex"] = 0 if usable else None
 
 
 def _heads(text: str, count: int = 1) -> List[str]:
@@ -313,17 +320,26 @@ def _heads(text: str, count: int = 1) -> List[str]:
     return found
 
 
-def _suggestion(slim: List[Dict[str, Any]], uom: str, head: str = "") -> Optional[int]:
-    """Precio sugerido: misma unidad, buena coincidencia y el mismo trabajo. La palabra principal del concepto
-    debe estar al inicio del nombre de la referencia: un muro no toma «Pintura vinílica en muros» ni la pintura
-    un «Muro de tablaroca», pero «Inodoro (WC)» sí sirve para un WC. Una partida completa (presupuesto,
-    histórico o APU) gana a un insumo suelto del catálogo, que es solo el material."""
+def _usable(slim: List[Dict[str, Any]], uom: str, head: str = "") -> List[int]:
+    """Referencias que se pueden sugerir, la mejor primero: misma unidad, buena coincidencia, el mismo trabajo y el
+    mismo material.
+
+    - Trabajo: la palabra principal del concepto debe estar al inicio del nombre de la referencia. Un muro no toma
+      «Pintura vinílica en muros» ni la pintura un «Muro de tablaroca», pero «Inodoro (WC)» sí sirve para un WC.
+    - Material: una cubierta de granito no toma el precio de una de HPL ni el de una que no dice de qué es. Si es la
+      partida la que no lo dice, se sugiere y la interfaz pide confirmarlo. Con el mismo trabajo y material basta,
+      aunque los nombres se parezcan poco: «Cubierta de cuarzo» y «Cubierta Silestone».
+    - Una partida completa (presupuesto, histórico o APU) gana a un insumo suelto del catálogo, que es solo el material.
+    """
     fits = [
         i
         for i, c in enumerate(slim)
-        if c["score"] >= MIN_PRICE_SCORE and same_uom(c["uom"], uom) and (not head or head in _heads(c["name"], 2))
+        if (c["score"] >= MIN_PRICE_SCORE or (head and c.get("material") == "same"))
+        and same_uom(c["uom"], uom)
+        and (not head or head in _heads(c["name"], 2))
+        and c.get("material") not in ("different", "ref_unknown")
     ]
-    return next((i for i in fits if slim[i]["sourceKind"] != "catalog"), fits[0] if fits else None)
+    return sorted(fits, key=lambda i: slim[i]["sourceKind"] == "catalog")
 
 
 def normalize_items(raw_items: Any) -> List[Dict[str, Any]]:

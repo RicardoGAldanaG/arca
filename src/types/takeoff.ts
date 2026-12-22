@@ -14,6 +14,12 @@ export type TakeoffDocumentType =
   | 'dibujo_cad'
   | 'otro';
 
+/**
+ * Material de la referencia frente al de la partida: el mismo, otro, o sin confirmar porque la partida
+ * (`item_unknown`) o la referencia (`ref_unknown`) no lo dicen. `null` si ninguna menciona material.
+ */
+export type MaterialMatch = 'same' | 'different' | 'item_unknown' | 'ref_unknown' | null;
+
 /** Referencia de precio encontrada en la Memoria para una partida cuantificada. */
 export interface TakeoffCandidate {
   id: string;
@@ -29,6 +35,8 @@ export interface TakeoffCandidate {
   currency: string;
   components: UpaComponent[];
   score: number;
+  /** Falta cuando la partida se renombró y todavía no se vuelven a buscar precios. */
+  material?: MaterialMatch;
 }
 
 export interface TakeoffItem {

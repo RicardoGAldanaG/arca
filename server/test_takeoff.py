@@ -174,6 +174,7 @@ class TakeoffApiTests(unittest.TestCase):
         # Gana la partida completa (con mano de obra) sobre el insumo suelto del catálogo.
         best = floor["candidates"][floor["suggestedIndex"]]
         self.assertNotEqual(best["sourceKind"], "catalog")
+        self.assertEqual(best["material"], "same")
         self.assertIn("porcel", best["name"].lower())
         # Un nombre medido sin pistas se busca otra vez con su sección.
         self.assertTrue(areas["candidates"])
@@ -206,12 +207,41 @@ class TakeoffUnitTests(unittest.TestCase):
     def test_suggestion_needs_the_same_kind_of_work(self):
         ref = lambda name, uom="m2", kind="budget": {"name": name, "uom": uom, "score": 5.0, "sourceKind": kind}  # noqa: E731
         refs = [ref("Pintura vinílica en muros de tablaroca"), ref("Muro divisorio de tablaroca", kind="template")]
-        self.assertEqual(takeoff._suggestion(refs, "m2", "muro"), 1)
-        self.assertEqual(takeoff._suggestion(refs, "m2", "pintura"), 0)
-        self.assertIsNone(takeoff._suggestion(refs, "m2", "zoclo"))
-        self.assertEqual(takeoff._suggestion([ref("Inodoro (WC) ahorrador", "pza")], "pza", "wc"), 0)
-        self.assertEqual(takeoff._suggestion([ref("Trabajos de pintura vinílica")], "m2", "pintura"), 0)
+        self.assertEqual(takeoff._usable(refs, "m2", "muro"), [1])
+        self.assertEqual(takeoff._usable(refs, "m2", "pintura"), [0])
+        self.assertEqual(takeoff._usable(refs, "m2", "zoclo"), [])
+        self.assertEqual(takeoff._usable([ref("Inodoro (WC) ahorrador", "pza")], "pza", "wc"), [0])
+        self.assertEqual(takeoff._usable([ref("Trabajos de pintura vinílica")], "m2", "pintura"), [0])
+        # La partida completa va antes que el insumo suelto del catálogo.
+        self.assertEqual(takeoff._usable([ref("Muro A", kind="catalog"), ref("Muro B")], "m2", "muro"), [1, 0])
         self.assertEqual(takeoff._heads("Suministro y colocación de piso porcelánico 60x60", 2), ["piso", "porcelanico"])
+
+    def test_suggestion_compares_the_material(self):
+        names = ["Cubierta Compacta HPL 18mm", "Cubierta de melamina", "Cubierta de madera de parota", "Cubierta de granito San Gabriel",
+                 "Cubierta de mármol Carrara", "Cubierta para cocina", "Cubierta Silestone Blanco Zeus"]
+        catalog = [{"id": f"r{i}", "code": f"CUB-{i}", "name": n, "uom": "m2", "unitCost": 100.0 + i} for i, n in enumerate(names)]
+
+        def look(concept, refs):
+            items = takeoff.normalize_items([{"concept": concept, "section": "Cocina", "uom": "m2", "quantity": 3, "basis": "x", "confidence": "alta"}])
+            takeoff.attach_prices(items, historical_items=[], budgets=[], templates=[], catalog=refs)
+            it = items[0]
+            return it["candidates"], None if it["suggestedIndex"] is None else it["candidates"][it["suggestedIndex"]]
+
+        # Solo hay HPL: aparece en la lista como otro material, sin sugerirse.
+        listed, best = look("Cubierta de granito", catalog[:1])
+        self.assertIsNone(best)
+        self.assertEqual([c["material"] for c in listed], ["different"])
+        # Con todas en la Memoria gana la del mismo material, aunque esté escrita con su marca.
+        self.assertEqual(look("Cubierta de granito", catalog)[1]["name"], "Cubierta de granito San Gabriel")
+        listed, best = look("Cubierta de cuarzo", catalog)
+        self.assertEqual(best["name"], "Cubierta Silestone Blanco Zeus")
+        self.assertEqual(len(listed), takeoff.PRICE_CANDIDATES)
+        # Una referencia que no dice de qué es no confirma el material pedido.
+        listed, best = look("Cubierta de granito", [catalog[5]])
+        self.assertIsNone(best)
+        self.assertEqual(listed[0]["material"], "ref_unknown")
+        # Si la partida es la que no lo dice, se sugiere y se avisa para confirmarlo.
+        self.assertEqual(look("Cubierta", catalog[:1])[1]["material"], "item_unknown")
 
     def test_budget_references_use_direct_cost(self):
         """Una partida de otro presupuesto se ofrece a su costo directo: los indirectos los suma el presupuesto nuevo."""
