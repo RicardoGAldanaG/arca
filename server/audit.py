@@ -20,7 +20,7 @@ import gemini
 import rag
 import takeoff
 from ingest import normalize_uom
-from pricing import compute_budget
+from pricing import compute_budget, convert, convert_cost
 
 LOW_MARGIN_PCT = 5
 HIGH_WASTE_PCT = 30
@@ -28,8 +28,10 @@ STALE_DAYS = 180
 #: Dos trabajos parecidos nunca cuestan igual: contra la Memoria solo se avisa si la diferencia es grande.
 CHEAPER, PRICIER = 0.7, 1.5
 MEMORY_REFERENCES = 5
-#: Con el catálogo, una diferencia de este tamaño casi siempre es otra moneda (el catálogo no guarda la suya).
-OTHER_CURRENCY = 5
+#: Con el catálogo, una diferencia de este tamaño casi siempre es otra moneda u otra presentación.
+VERY_DIFFERENT = 5
+#: Diferencia con el catálogo que no se señala: el redondeo, y si está en otra moneda, lo que se mueve el tipo de cambio.
+SAME_PRICE, SAME_PRICE_ABROAD = 0.005, 0.03
 #: Un «lote» o un «servicio» no miden lo mismo en dos proyectos: su precio no se compara.
 _NOT_COMPARABLE = {"lote", "servicio", "juego", "viaje"}
 
@@ -48,6 +50,7 @@ RULES: Dict[str, Tuple[str, str, str]] = {
     "no_cost": ("high", "Partidas sin costo", "Se cotizan en cero."),
     "input_zero": ("medium", "Insumos en cero", "La partida tiene costo, pero a estos insumos les falta el precio o la cantidad."),
     "low_margin": ("medium", "Margen bajo", ""),
+    "unconverted": ("medium", "Precios sin convertir de moneda", "Tienen el mismo número que en el catálogo, pero ahí están en otra moneda."),
     "catalog_price": ("medium", "Precios distintos a los del catálogo", "Con los precios del catálogo cambia el costo directo."),
     "catalog_uom": ("medium", "Unidades distintas a las del catálogo", "El precio puede ser por otra medida."),
     "two_prices": ("medium", "El mismo concepto con dos precios", "El cliente puede notarlo al comparar las partidas."),
@@ -57,7 +60,8 @@ RULES: Dict[str, Tuple[str, str, str]] = {
     "dates": ("medium", "La vigencia termina antes de la fecha de emisión", ""),
     "advance": ("medium", "El anticipo no coincide", ""),
     "above_memory": ("low", "Más caro que en tu Memoria", "Cuesta al menos 50% más que trabajos parecidos."),
-    "catalog_currency": ("low", "Precios que no se parecen a los del catálogo", "Puede ser otra moneda: el catálogo no guarda la suya."),
+    "catalog_far": ("low", "Precios que no se parecen a los del catálogo", "Revisa la moneda y la unidad: la diferencia es de más de 5 veces."),
+    "catalog_rate": ("low", "Falta un tipo de cambio", "Sin él no se pueden comparar estos precios con los del catálogo. Captúralo en Cartera."),
     "stale": ("low", "Precios del catálogo sin actualizar", "Llevan más de 6 meses sin cambios."),
     "waste": ("low", "Desperdicio alto", f"Pasa de {HIGH_WASTE_PCT}%. A veces es correcto, pero conviene confirmarlo."),
     "validity": ("low", "Los días de vigencia no coinciden", ""),
@@ -71,7 +75,7 @@ def run(budget: Dict[str, Any], today: Any = None) -> Dict[str, Any]:
         budget,
         catalog=db.list_catalog(),
         historical_items=db.list_historical_items(),
-        budgets=db.list_budgets(),
+        budgets=db.list_budgets(samples=False),
         rates=fx.load()["rates"],
         today=_date(today) or date.today(),
     )
@@ -139,26 +143,37 @@ def check(
             if comp["wastePct"] > HIGH_WASTE_PCT:
                 row("waste", line, f"«{name}» lleva {_num(comp['wastePct'])}%.")
             res = by_id.get(comp.get("catalogItemId") or "")
-            listed = float(res["unitCost"] or 0) if res else 0.0
+            original = float(res["unitCost"] or 0) if res else 0.0
+            origin = (res.get("currency") or "USD") if res else currency
+            listed = convert(original, origin, currency, rates)
             if c["directUnitCost"] > 0 and comp["quantity"] <= 0:
                 row("input_zero", line, f"«{name}» no tiene cantidad.")
-            elif c["directUnitCost"] > 0 and unit_cost <= 0 and listed <= 0:
+            elif c["directUnitCost"] > 0 and unit_cost <= 0 and original <= 0:
                 row("input_zero", line, f"«{name}» no tiene precio.")
-            if listed <= 0:
+            if original <= 0:
                 continue
+            abroad = origin != currency
+            in_catalog = _money(original, origin) + (f" ({money(listed)})" if abroad and listed is not None else "")
             if not takeoff.same_uom(comp.get("uom") or "", res["uom"]):
                 row("catalog_uom", line, f"«{name}» está por {comp.get('uom')} y en el catálogo es por {res['uom']}.")
-            elif abs(unit_cost - listed) <= 0.005 * listed:
+            elif listed is None:
+                row("catalog_rate", line, f"«{name}»: aquí {money(unit_cost)}, en el catálogo {in_catalog}.")
+            elif abs(unit_cost - listed) <= (SAME_PRICE_ABROAD if abroad else SAME_PRICE) * listed:
                 updated = _date(res.get("updatedAt"))
                 if updated and updated < stale_limit and res["id"] not in stale_seen:
                     stale_seen.add(res["id"])
                     row("stale", line, f"«{name}» es del {_day(updated)}.")
-            elif unit_cost > 0 and max(unit_cost, listed) / min(unit_cost, listed) >= OTHER_CURRENCY:
-                row("catalog_currency", line, f"«{name}»: aquí {_num(unit_cost)}, en el catálogo {_num(listed)}.")
             else:
-                delta = (listed - unit_cost) * comp["effectiveQty"] * qty
-                row("catalog_price", line, f"«{name}»: aquí {money(unit_cost)}, en el catálogo {money(listed)}.", delta)
-                fixes.append({"itemId": item.get("id"), "componentId": comp.get("id"), "unitCost": listed})
+                raw = abroad and abs(unit_cost - original) <= SAME_PRICE * original
+                far = not raw and unit_cost > 0 and max(unit_cost, listed) / min(unit_cost, listed) >= VERY_DIFFERENT
+                kind = "unconverted" if raw else "catalog_far" if far else "catalog_price"
+                delta = None if far else (listed - unit_cost) * comp["effectiveQty"] * qty
+                row(kind, line, f"«{name}»: aquí {money(unit_cost)}, en el catálogo {in_catalog}.", delta)
+                if not far:
+                    fixes.append({
+                        "kind": kind, "itemId": item.get("id"), "componentId": comp.get("id"),
+                        "unitCost": convert_cost(original, origin, currency, rates),
+                    })
 
     _repeated(lines, net_price, money, row)
     compared = _against_memory(computed, lines, net_price, historical_items, budgets, rates, row)
@@ -180,9 +195,9 @@ def check(
     for kind, unit in (("below_cost", "de pérdida"), ("below_memory", "menos que tus referencias"), ("above_memory", "más que tus referencias")):
         if kind in found:
             impact[kind] = f"{money(sum(abs(r['amount']) for r in found[kind]))} {unit}"
-    if "catalog_price" in found:
-        delta = sum(r["amount"] for r in found["catalog_price"])
-        impact["catalog_price"] = f"{money(abs(delta))} {'más' if delta >= 0 else 'menos'} de costo"
+    for kind in {"unconverted", "catalog_price"} & found.keys():
+        delta = sum(r["amount"] for r in found[kind])
+        impact[kind] = f"{money(abs(delta))} {'más' if delta >= 0 else 'menos'} de costo"
 
     findings = []
     for kind, (severity, title, detail) in RULES.items():
@@ -248,7 +263,7 @@ def _repeated(lines, net_price, money, row) -> None:
 def _against_memory(computed, lines, net_price, historical_items, budgets, rates, row) -> int:
     """Compara con cotizaciones históricas y otros presupuestos. Devuelve cuántas partidas tuvieron con qué compararse.
 
-    Las plantillas y el catálogo no entran: no guardan su moneda."""
+    Las plantillas y el catálogo no entran: traen el costo, no un precio de venta."""
     currency = computed.get("currency") or "USD"
     asked = [
         (line, {"concept": line[1]["name"], "uom": line[1].get("uom") or "", "section": line[0].get("title") or ""})
@@ -273,7 +288,7 @@ def _against_memory(computed, lines, net_price, historical_items, budgets, rates
     for (line, _), (candidates, usable) in zip(asked, references):
         prices, best = [], ""
         for ref in (candidates[i] for i in usable):
-            price = _convert(ref["unitPrice"], ref["currency"], currency, rates)
+            price = convert(ref["unitPrice"], ref["currency"], currency, rates)
             # Si solo una de las dos dice el material, pueden ser trabajos de precio muy distinto.
             if price and ref["material"] in ("same", None):
                 prices.append(price)
@@ -499,13 +514,3 @@ def _date(value: Any) -> Optional[date]:
 
 def _day(value: date) -> str:
     return f"{value.day} {_MONTHS[value.month - 1]} {value.year}"
-
-
-def _convert(value: float, source: str, target: str, rates: Dict[str, Any]) -> Optional[float]:
-    """Pasa de una moneda a otra con los tipos de cambio capturados. None si falta alguno."""
-    if value <= 0:
-        return None
-    if source == target:
-        return value
-    pesos = {fx.BASE: 1.0, **{code: float(r["rate"]) for code, r in rates.items()}}
-    return value * pesos[source] / pesos[target] if source in pesos and target in pesos else None

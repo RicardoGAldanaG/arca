@@ -1,13 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, Brain, Layers, Search, Sparkles, X } from 'lucide-react';
+import { MemoryStats } from './MemoryStats';
+import { Equivalent } from './RatePrompt';
 import { api } from '../lib/api';
+import { currencyOf } from '../lib/currency';
 import { formatMoney } from '../lib/pricing';
+import type { Rates } from '../lib/useRates';
 import type { MemoryMatch, MemoryPriceStats } from '../types/budget';
 
 interface RagAssistModalProps {
   initialQuery?: string;
   targetUom?: string;
-  currency?: string;
+  /** Moneda del presupuesto donde se va a usar. */
+  currency: string;
+  rates: Rates;
   title?: string;
   onApplyPrice?: (match: MemoryMatch) => void;
   onInsertItem?: (match: MemoryMatch) => void;
@@ -24,7 +30,8 @@ const SOURCE_LABELS: Record<MemoryMatch['sourceKind'], { label: string; cls: str
 export const RagAssistModal: React.FC<RagAssistModalProps> = ({
   initialQuery = '',
   targetUom = '',
-  currency = 'USD',
+  currency,
+  rates,
   title = 'Consultar memoria histórica (RAG)',
   onApplyPrice,
   onInsertItem,
@@ -41,7 +48,7 @@ export const RagAssistModal: React.FC<RagAssistModalProps> = ({
     const run = async () => {
       setLoading(true);
       try {
-        const res = await api.searchMemory(query, targetUom, 16);
+        const res = await api.searchMemory(query, targetUom, 16, currency);
         if (!cancelled) {
           setResults(res.results);
           setStats(res.priceStats);
@@ -56,7 +63,8 @@ export const RagAssistModal: React.FC<RagAssistModalProps> = ({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query, targetUom]);
+    // Con otro tipo de cambio el rango de precios es otro.
+  }, [query, targetUom, currency, rates.fx]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/45 backdrop-blur-sm sm:items-center sm:p-6">
@@ -91,23 +99,7 @@ export const RagAssistModal: React.FC<RagAssistModalProps> = ({
             />
           </div>
 
-          {stats && (
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-              {[
-                ['Mínimo', stats.min],
-                ['Promedio', stats.avg],
-                ['Mediana', stats.median],
-                ['Máximo', stats.max],
-              ].map(([label, val]) => (
-                <div key={String(label)} className="tile p-3">
-                  <div className="eyebrow">{label} ({stats.count})</div>
-                  <div className="num mt-0.5 text-base font-bold text-slate-900">
-                    {formatMoney(Number(val), currency)}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
+          {stats && <MemoryStats stats={stats} onAddRate={(missing) => rates.ready(currency, ...missing)} />}
 
           {loading ? (
             <div className="card p-8 text-center text-sm text-slate-500">Buscando coincidencias…</div>
@@ -131,7 +123,7 @@ export const RagAssistModal: React.FC<RagAssistModalProps> = ({
                         <div className="mt-1 font-semibold text-slate-900">{m.name}</div>
                         <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-slate-500">
                           <span>Unidad: <strong className="text-slate-700">{m.uom}</strong></span>
-                          <span>Costo ref.: <strong className="num text-slate-700">{formatMoney(m.unitCost, m.currency)}</strong></span>
+                          <span>Costo ref.: <strong className="num text-slate-700">{formatMoney(m.unitCost, currencyOf(m))}</strong></span>
                           {m.components.length > 0 && (
                             <span className="inline-flex items-center gap-1 text-sky-700">
                               <Layers className="h-3 w-3" />
@@ -144,8 +136,9 @@ export const RagAssistModal: React.FC<RagAssistModalProps> = ({
                       <div className="text-right">
                         <div className="eyebrow">Precio histórico</div>
                         <div className="num text-lg font-bold text-slate-900">
-                          {formatMoney(m.unitPrice, m.currency)}
+                          {formatMoney(m.unitPrice, currencyOf(m))}
                         </div>
+                        <Equivalent value={m.unitPrice} from={currencyOf(m)} to={currency} fx={rates.fx} />
                         <div className="text-[11px] text-slate-400">por {m.uom}</div>
                       </div>
                     </div>

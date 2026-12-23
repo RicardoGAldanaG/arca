@@ -55,6 +55,56 @@ def auth_mode() -> str:
     return "open"
 
 
+def _catalog_rows(text: str, currency: str) -> List[Dict[str, Any]]:
+    """Insumos de un CSV. ``currency`` es la de los renglones que no traen la suya.
+
+    ValueError si alguno trae una que no se reconoce: guardarlo en otra moneda cambiaría su precio."""
+    items = []
+    for number, row in enumerate(csv.DictReader(io.StringIO(text.lstrip("\ufeff"))), start=2):
+        norm = {k.strip().lower(): (v or "").strip() for k, v in row.items() if k}
+        name = norm.get("name") or norm.get("resource") or norm.get("description")
+        if not name:
+            continue
+        unit_cost_raw = norm.get("unitcost") or norm.get("unit_cost") or norm.get("cost") or "0"
+        try:
+            unit_cost = float(str(unit_cost_raw).replace(",", "").replace("$", ""))
+        except ValueError:
+            unit_cost = 0.0
+        cat = (norm.get("category") or "material").lower()
+        if cat not in ("material", "labor", "equipment", "subcontract"):
+            cat = "material"
+        stated = norm.get("currency") or norm.get("moneda")
+        code = ingest.read_currency(stated or currency)
+        if not code:
+            raise ValueError(f"No reconozco la moneda «{(stated or currency)[:20]}» del renglón {number}. Usa MXN, USD, EUR…")
+        items.append({
+            "code": norm.get("code", ""),
+            "name": name,
+            "category": cat,
+            "domain": (norm.get("domain") or "general").lower(),
+            "uom": norm.get("uom") or "unit",
+            "unitCost": unit_cost,
+            "currency": code,
+            "supplier": norm.get("supplier", ""),
+            "notes": norm.get("notes", ""),
+        })
+    return items
+
+
+def _search_memory(query: str, uom: str, limit: int, currency: str) -> Dict[str, Any]:
+    return rag.search_memory(
+        query=query,
+        historical_items=db.list_historical_items(),
+        budgets=[compute_budget(b) for b in db.list_budgets(samples=False)],
+        templates=db.list_templates(),
+        catalog=db.list_catalog(),
+        limit=min(50, max(1, limit)),
+        uom_filter=uom,
+        currency=currency.strip().upper() or fx.BASE,
+        rates=fx.load()["rates"],
+    )
+
+
 def _budget_summary_csv(budget: Dict[str, Any]) -> str:
     computed = compute_budget(budget)
     buf = io.StringIO()
@@ -368,7 +418,7 @@ class BudgetHandler(BaseHTTPRequestHandler):
             takeoff.attach_prices(
                 result["items"],
                 historical_items=db.list_historical_items(),
-                budgets=[compute_budget(b) for b in db.list_budgets()],
+                budgets=[compute_budget(b) for b in db.list_budgets(samples=False)],
                 templates=templates,
                 catalog=catalog,
             )
@@ -384,6 +434,10 @@ class BudgetHandler(BaseHTTPRequestHandler):
     def _author_name(self) -> str:
         author = self._author() or {}
         return author.get("name") or author.get("email") or ""
+
+    def _save_catalog_item(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        sync = bool(body.pop("syncBudgets", False))
+        return db.save_catalog_item(body, sync_budgets=sync, author=self._author(), rates=fx.load()["rates"])
 
     def _send_conflict(self, conflict: db.VersionConflict) -> None:
         """El presupuesto cambió desde que se abrió: no se guardó nada y se manda lo que hay ahora."""
@@ -592,20 +646,10 @@ class BudgetHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/memory/search":
-            q_str = query.get("q", [""])[0]
-            uom_str = query.get("uom", [""])[0]
-            limit = min(50, max(1, int(query.get("limit", ["20"])[0] or 20)))
-            budgets = [compute_budget(b) for b in db.list_budgets()]
-            res = rag.search_memory(
-                query=q_str,
-                historical_items=db.list_historical_items(),
-                budgets=budgets,
-                templates=db.list_templates(),
-                catalog=db.list_catalog(),
-                limit=limit,
-                uom_filter=uom_str,
-            )
-            self._send_json(HTTPStatus.OK, res)
+            asked = {key: query.get(key, [""])[0] for key in ("q", "uom", "limit", "currency")}
+            self._send_json(HTTPStatus.OK, _search_memory(
+                asked["q"], asked["uom"], int(asked["limit"] or 20), asked["currency"]
+            ))
             return
 
         if not path.startswith("/api/") and self._serve_static(path):
@@ -700,41 +744,16 @@ class BudgetHandler(BaseHTTPRequestHandler):
                 return
 
         if path == "/api/catalog":
-            sync = bool(body.pop("syncBudgets", False))
-            saved = db.save_catalog_item(body, sync_budgets=sync, author=self._author())
-            self._send_json(HTTPStatus.CREATED, saved)
+            self._send_json(HTTPStatus.CREATED, self._save_catalog_item(body))
             return
 
         if path == "/api/catalog/import-csv":
-            csv_text = body.get("csv", "")
-            reader = csv.DictReader(io.StringIO(csv_text.lstrip("\ufeff")))
-            imported = []
-            for row in reader:
-                norm = {k.strip().lower(): (v or "").strip() for k, v in row.items() if k}
-                name = norm.get("name") or norm.get("resource") or norm.get("description")
-                if not name:
-                    continue
-                unit_cost_raw = norm.get("unitcost") or norm.get("unit_cost") or norm.get("cost") or "0"
-                try:
-                    unit_cost = float(str(unit_cost_raw).replace(",", "").replace("$", ""))
-                except ValueError:
-                    unit_cost = 0.0
-                cat = (norm.get("category") or "material").lower()
-                if cat not in ("material", "labor", "equipment", "subcontract"):
-                    cat = "material"
-                saved = db.save_catalog_item(
-                    {
-                        "code": norm.get("code", ""),
-                        "name": name,
-                        "category": cat,
-                        "domain": (norm.get("domain") or "general").lower(),
-                        "uom": norm.get("uom") or "unit",
-                        "unitCost": unit_cost,
-                        "supplier": norm.get("supplier", ""),
-                        "notes": norm.get("notes", ""),
-                    }
-                )
-                imported.append(saved)
+            try:
+                rows = _catalog_rows(str(body.get("csv") or ""), str(body.get("currency") or "USD"))
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            imported = [db.save_catalog_item(row) for row in rows]
             self._send_json(HTTPStatus.OK, {"imported": imported, "count": len(imported)})
             return
 
@@ -765,20 +784,10 @@ class BudgetHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/memory/search":
-            q_str = str(body.get("query") or "")
-            uom_str = str(body.get("uom") or "")
-            limit = min(50, max(1, int(body.get("limit") or 20)))
-            budgets = [compute_budget(b) for b in db.list_budgets()]
-            res = rag.search_memory(
-                query=q_str,
-                historical_items=db.list_historical_items(),
-                budgets=budgets,
-                templates=db.list_templates(),
-                catalog=db.list_catalog(),
-                limit=limit,
-                uom_filter=uom_str,
-            )
-            self._send_json(HTTPStatus.OK, res)
+            self._send_json(HTTPStatus.OK, _search_memory(
+                str(body.get("query") or ""), str(body.get("uom") or ""), int(body.get("limit") or 20),
+                str(body.get("currency") or ""),
+            ))
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
@@ -830,9 +839,7 @@ class BudgetHandler(BaseHTTPRequestHandler):
 
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "catalog":
             body["id"] = parts[2]
-            sync = bool(body.pop("syncBudgets", False))
-            saved = db.save_catalog_item(body, sync_budgets=sync, author=self._author())
-            self._send_json(HTTPStatus.OK, saved)
+            self._send_json(HTTPStatus.OK, self._save_catalog_item(body))
             return
 
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "templates":
@@ -860,6 +867,9 @@ class BudgetHandler(BaseHTTPRequestHandler):
                 return
             ok = db.delete_user(email)
             self._send_json(HTTPStatus.OK if ok else HTTPStatus.NOT_FOUND, {"users": auth.access_list()})
+            return
+        if parts == ["api", "samples"]:
+            self._send_json(HTTPStatus.OK, {"deleted": db.delete_samples()})
             return
         if len(parts) == 3 and parts[0] == "api":
             resource, item_id = parts[1], parts[2]

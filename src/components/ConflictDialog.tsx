@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
-import { Copy, Replace, RotateCcw, Trash2, UserCheck, Users, type LucideIcon } from 'lucide-react';
+import { Copy, Replace, RotateCcw, Trash2, UserCheck, Users } from 'lucide-react';
 import { BudgetDiffView } from './BudgetDiffView';
-import { Modal } from './Modal';
+import { Choice, Modal } from './Modal';
 import { PREVIEW_MODE } from '../lib/api';
 import { compareBudgets } from '../lib/compare';
 import { formatWhen } from '../lib/dates';
@@ -22,23 +22,6 @@ interface ConflictDialogProps {
   onSaveAgain: () => void;
   onDiscard: () => void;
   onClose: () => void;
-}
-
-function Choice({ icon: Icon, title, detail, disabled, onClick }: { icon: LucideIcon; title: string; detail: string; disabled: boolean; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      className="tile card-hover flex cursor-pointer items-start gap-3 p-4 text-left disabled:cursor-not-allowed disabled:opacity-50"
-    >
-      <Icon className="mt-0.5 h-4 w-4 shrink-0 text-sky-600" />
-      <span className="min-w-0">
-        <span className="block text-sm font-semibold text-slate-900">{title}</span>
-        <span className="mt-0.5 block text-xs text-slate-500">{detail}</span>
-      </span>
-    </button>
-  );
 }
 
 /** Dos personas editaron el mismo presupuesto: muestra en qué difieren y deja elegir, sin perder nada a escondidas. */

@@ -107,7 +107,7 @@ export function conflict(store: BudgetStore, id: string, current: ComputedBudget
  * reciben el mismo precio aquí, para que no parezca que otra persona los editó.
  */
 export function applyCatalogPrice(store: BudgetStore, item: CatalogResource, synced: CatalogSync[]): BudgetStore {
-  const { unitCost, name, uom, code } = item;
+  const { name, uom, code } = item;
   return {
     ...store,
     // La revisión periódica pudo ver ese cambio antes de que llegara esta respuesta: no es de otra persona.
@@ -125,7 +125,7 @@ export function applyCatalogPrice(store: BudgetStore, item: CatalogResource, syn
           items: sec.items.map((it) => ({
             ...it,
             components: (it.components || []).map((c) =>
-              c.catalogItemId === item.id ? { ...c, unitCost, name, uom, code } : c
+              c.catalogItemId === item.id ? { ...c, unitCost: moved.unitCost, name, uom, code } : c
             ),
           })),
         })),

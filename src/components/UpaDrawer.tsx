@@ -9,6 +9,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { Equivalent } from './RatePrompt';
+import { currencyOf } from '../lib/currency';
 import {
   CATEGORY_META,
   UOM_OPTIONS,
@@ -17,6 +19,8 @@ import {
   formatQty,
   uid,
 } from '../lib/pricing';
+import { componentFromCatalog } from '../lib/references';
+import type { Rates } from '../lib/useRates';
 import type {
   Budget,
   CatalogResource,
@@ -30,7 +34,9 @@ interface UpaDrawerProps {
   budget: Budget;
   item: LineItem;
   catalog: CatalogResource[];
-  onChange: (updated: LineItem) => void;
+  rates: Rates;
+  /** Recibe cómo cambiar la partida a partir de como esté en ese momento. */
+  onChange: (change: (now: LineItem) => LineItem) => void;
   onSaveAsTemplate: (item: LineItem) => void;
   onClose: () => void;
 }
@@ -41,6 +47,7 @@ export const UpaDrawer: React.FC<UpaDrawerProps> = ({
   budget,
   item,
   catalog,
+  rates,
   onChange,
   onSaveAsTemplate,
   onClose,
@@ -81,22 +88,25 @@ export const UpaDrawer: React.FC<UpaDrawerProps> = ({
   }, [catalog, catalogSearch, activeCat]);
 
   const updateField = <K extends keyof LineItem>(field: K, value: LineItem[K]) => {
-    onChange({ ...item, [field]: value });
+    onChange((now) => ({ ...now, [field]: value }));
   };
 
   const updateComponent = (compId: string, patch: Partial<UpaComponent>) => {
-    onChange({
-      ...item,
-      components: (item.components || []).map((comp) =>
+    onChange((now) => ({
+      ...now,
+      components: (now.components || []).map((comp) =>
         comp.id === compId ? { ...comp, ...patch } : comp
       ),
-    });
+    }));
   };
+
+  const addComponent = (next: UpaComponent) =>
+    onChange((now) => ({ ...now, itemType: 'upa', components: [...(now.components || []), next] }));
 
   const addBlankComponent = (
     category: ComponentCategory = activeCat === 'all' ? 'material' : activeCat
   ) => {
-    const next: UpaComponent = {
+    addComponent({
       id: uid('comp'),
       category,
       code: '',
@@ -105,33 +115,23 @@ export const UpaDrawer: React.FC<UpaDrawerProps> = ({
       quantity: 1,
       wastePct: category === 'material' ? 5 : 0,
       unitCost: 0,
-    };
-    onChange({ ...item, itemType: 'upa', components: [...(item.components || []), next] });
-  };
-
-  const addFromCatalog = (res: CatalogResource) => {
-    const next: UpaComponent = {
-      id: uid('comp'),
-      category: res.category,
-      catalogItemId: res.id,
-      code: res.code,
-      name: res.name,
-      uom: res.uom,
-      quantity: 1,
-      wastePct: res.category === 'material' ? 5 : 0,
-      unitCost: res.unitCost,
-    };
-    onChange({ ...item, itemType: 'upa', components: [...(item.components || []), next] });
-  };
-
-  const removeComponent = (compId: string) => {
-    onChange({
-      ...item,
-      components: (item.components || []).filter((comp) => comp.id !== compId),
     });
   };
 
-  const cur = budget.currency;
+  const cur = currencyOf(budget);
+
+  const addFromCatalog = async (res: CatalogResource) => {
+    const fx = await rates.ready(currencyOf(res), cur);
+    if (fx) addComponent(componentFromCatalog(res, cur, fx));
+  };
+
+  const removeComponent = (compId: string) => {
+    onChange((now) => ({
+      ...now,
+      components: (now.components || []).filter((comp) => comp.id !== compId),
+    }));
+  };
+
   const directTotal = c.directUnitCost || 1;
 
   return (
@@ -351,16 +351,17 @@ export const UpaDrawer: React.FC<UpaDrawerProps> = ({
                     <input
                       type="checkbox"
                       checked={Boolean(item.overrideRates)}
-                      onChange={(e) =>
-                        onChange({
-                          ...item,
-                          overrideRates: e.target.checked,
-                          overheadPct: item.overheadPct ?? budget.overheadPct,
-                          contingencyPct: item.contingencyPct ?? budget.contingencyPct,
-                          profitPct: item.profitPct ?? budget.profitPct,
-                          pricingMode: item.pricingMode ?? budget.pricingMode,
-                        })
-                      }
+                      onChange={(e) => {
+                        const overrideRates = e.target.checked;
+                        onChange((now) => ({
+                          ...now,
+                          overrideRates,
+                          overheadPct: now.overheadPct ?? budget.overheadPct,
+                          contingencyPct: now.contingencyPct ?? budget.contingencyPct,
+                          profitPct: now.profitPct ?? budget.profitPct,
+                          pricingMode: now.pricingMode ?? budget.pricingMode,
+                        }));
+                      }}
                       className="field h-4 w-4 text-sky-600"
                     />
                     <SlidersHorizontal className="h-3.5 w-3.5 text-slate-500" />
@@ -595,8 +596,9 @@ export const UpaDrawer: React.FC<UpaDrawerProps> = ({
                         </div>
                         <div className="shrink-0 text-right">
                           <div className="text-xs font-bold text-slate-900 tabular-nums">
-                            {formatMoney(res.unitCost, cur)}
+                            {formatMoney(res.unitCost, currencyOf(res))}
                           </div>
+                          <Equivalent value={res.unitCost} from={currencyOf(res)} to={cur} fx={rates.fx} />
                           <div className="text-[11px] text-slate-500">por {res.uom}</div>
                         </div>
                       </button>

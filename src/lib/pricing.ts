@@ -21,6 +21,15 @@ export const CURRENCY_OPTIONS = [
   { code: 'GBP', label: 'GBP (£)' },
 ];
 
+/** Redondeo de precios netos. */
+export const ROUNDING_OPTIONS = [
+  { value: 0, label: 'Sin redondeo' },
+  { value: 1, label: 'Al peso (1)' },
+  { value: 10, label: 'A decenas (10)' },
+  { value: 50, label: 'A cincuentas (50)' },
+  { value: 100, label: 'A centenas (100)' },
+];
+
 export const UOM_OPTIONS = [
   'm2',
   'm3',

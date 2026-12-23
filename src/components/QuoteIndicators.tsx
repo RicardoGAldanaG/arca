@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ChevronDown, ChevronRight, Ruler, Store } from 'lucide-react';
-import { formatMoney } from '../lib/pricing';
+import { ROUNDING_OPTIONS, formatMoney } from '../lib/pricing';
 import type { Budget, ComputedBudget } from '../types/budget';
 
 /**
@@ -16,13 +16,6 @@ interface Props {
 }
 
 const SCENARIOS = [0, 5, 10, 15, 20, 25, 30, 35, 40];
-const ROUNDING_OPTIONS = [
-  { value: 0, label: 'Sin redondeo' },
-  { value: 1, label: 'Al peso (1)' },
-  { value: 10, label: 'A decenas (10)' },
-  { value: 50, label: 'A cincuentas (50)' },
-  { value: 100, label: 'A centenas (100)' },
-];
 
 const isAreaUom = (uom: string) => /^\s*m\s*(2|²)\s*$/i.test(uom || '');
 const pct = (v: number) => `${(Number.isFinite(v) ? v : 0).toFixed(1)}%`;

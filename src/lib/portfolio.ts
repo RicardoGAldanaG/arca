@@ -1,3 +1,4 @@
+import { convert } from './currency.ts';
 import type { ComputedBudget } from '../types/budget';
 import type { FxRates } from '../types/revisions';
 
@@ -28,15 +29,6 @@ export interface Portfolio {
   costs: { label: string; value: number; pct: number }[];
 }
 
-/** Cuánto vale una unidad de `currency` en la moneda `report`. Null si falta algún tipo de cambio: nunca se supone 1 a 1. */
-export function rateTo(report: string, currency: string, fx: FxRates): number | null {
-  if (currency === report) return 1;
-  const inBase = (code: string) => (code === fx.base ? 1 : fx.rates[code]?.rate);
-  const from = inBase(currency);
-  const to = inBase(report);
-  return from && to ? from / to : null;
-}
-
 /** Suma los presupuestos en una sola moneda. `today` es la fecha local, «2026-12-31». */
 export function summarizePortfolio(budgets: ComputedBudget[], report: string, fx: FxRates, today: string): Portfolio {
   const missing = new Map<string, number>();
@@ -49,7 +41,7 @@ export function summarizePortfolio(budgets: ComputedBudget[], report: string, fx
 
   const rows = budgets.map((budget): PortfolioRow => {
     const { summary: s, status } = budget;
-    const rate = rateTo(report, budget.currency, fx);
+    const rate = convert(1, budget.currency, report, fx);
     if (rate === null) {
       missing.set(budget.currency, (missing.get(budget.currency) ?? 0) + 1);
       return { budget, total: null };

@@ -179,7 +179,15 @@ export function useBudgets({ notify, activeId, me }: Options) {
     save,
     create,
     reconcile,
-    edit: useCallback((next: Budget) => update((s) => store.edit(s, next)), [update]),
+    /** Cambia un presupuesto a partir de como esté en ese momento: sirve también después de esperar una respuesta. */
+    edit: useCallback(
+      (id: string, change: (now: Budget) => Budget) =>
+        update((s) => {
+          const now = s.budgets.find((b) => b.id === id);
+          return now ? store.edit(s, change(now)) : s;
+        }),
+      [update]
+    ),
     adopt: useCallback((saved: ComputedBudget) => updateNow((s) => store.adopt(s, saved)), [updateNow]),
     remove: useCallback((id: string) => updateNow((s) => store.remove(s, id)), [updateNow]),
     applyCatalogPrice: useCallback(

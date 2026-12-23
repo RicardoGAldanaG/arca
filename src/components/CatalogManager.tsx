@@ -1,14 +1,19 @@
 import React, { useMemo, useState } from 'react';
 import { Download, Plus, RefreshCw, Search, Trash2, Upload } from 'lucide-react';
-import { CATEGORY_META, formatMoney } from '../lib/pricing';
-import type { CatalogResource, ComponentCategory, DomainType } from '../types/budget';
+import { Notice } from './Modal';
+import { currencyOf } from '../lib/currency';
+import { CATEGORY_META, CURRENCY_OPTIONS, formatMoney } from '../lib/pricing';
+import type { CatalogPending, CatalogResource, ComponentCategory, DomainType } from '../types/budget';
 
 interface CatalogManagerProps {
   items: CatalogResource[];
-  /** Devuelve a cuántos presupuestos llegó el cambio. */
-  onSave: (item: Partial<CatalogResource> & { syncBudgets?: boolean }) => Promise<number>;
+  /** Devuelve a cuántos presupuestos llegó el cambio y a cuáles no se pudo llevar; null si no se guardó. */
+  onSave: (
+    item: Partial<CatalogResource> & { syncBudgets?: boolean }
+  ) => Promise<{ synced: number; pending: CatalogPending[] } | null>;
   onDelete: (id: string) => Promise<void>;
-  onImportCsv: (csv: string) => Promise<number>;
+  /** `currency` es la de los renglones que no la dicen. */
+  onImportCsv: (csv: string, currency: string) => Promise<number>;
 }
 
 const CATEGORIES: ComponentCategory[] = ['material', 'labor', 'equipment', 'subcontract'];
@@ -20,6 +25,8 @@ const DOMAIN_LABELS: Record<DomainType, string> = {
   services: 'Servicios',
   general: 'General',
 };
+
+const messageOf = (err: unknown) => (err instanceof Error && err.message ? err.message : 'No se pudo completar.');
 
 export const CatalogManager: React.FC<CatalogManagerProps> = ({
   items,
@@ -34,9 +41,12 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({
   const [syncBudgets, setSyncBudgets] = useState(true);
   const [showCsvModal, setShowCsvModal] = useState(false);
   const [csvText, setCsvText] = useState(
-    'code,name,category,domain,uom,unitCost,supplier\nMAT-099,Ángulo Estructural de Acero 50x50mm,material,construction,m,11.40,MetroAcero'
+    'code,name,category,domain,uom,unitCost,currency,supplier\nMAT-099,Ángulo Estructural de Acero 50x50mm,material,construction,m,210.00,MXN,MetroAcero'
   );
+  const [csvCurrency, setCsvCurrency] = useState('MXN');
   const [statusMsg, setStatusMsg] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -52,31 +62,57 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({
     });
   }, [items, search, catFilter, domainFilter]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editing || !editing.name) return;
-    const synced = await onSave({ ...editing, syncBudgets });
-    setEditing(null);
-    setStatusMsg(
-      synced
-        ? `Insumo guardado. El cambio llegó a ${synced === 1 ? 'un presupuesto' : `${synced} presupuestos`}.`
-        : 'Insumo guardado.'
-    );
-    setTimeout(() => setStatusMsg(''), 3500);
+  /** Guarda y dice cómo quedó. Si algo falla, lo escrito sigue ahí. */
+  const run = async (action: () => Promise<string | null>) => {
+    setBusy(true);
+    setError('');
+    try {
+      const message = await action();
+      if (!message) return;
+      setStatusMsg(message);
+      setTimeout(() => setStatusMsg(''), Math.max(3500, message.length * 70));
+    } catch (err) {
+      setError(messageOf(err));
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const handleImport = async () => {
-    const count = await onImportCsv(csvText);
-    setShowCsvModal(false);
-    setStatusMsg(`Se importaron ${count} insumos al catálogo.`);
-    setTimeout(() => setStatusMsg(''), 3500);
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editing || !editing.name) return;
+    run(async () => {
+      const saved = await onSave({ ...editing, syncBudgets });
+      if (!saved) return null;
+      setEditing(null);
+      const { synced, pending } = saved;
+      return [
+        'Insumo guardado.',
+        synced > 0 && `El cambio llegó a ${synced === 1 ? 'un presupuesto' : `${synced} presupuestos`}.`,
+        pending.length > 0 && `No cambió en ${pending.map((p) => p.code).join(', ')}: falta un tipo de cambio.`,
+      ]
+        .filter(Boolean)
+        .join(' ');
+    });
+  };
+
+  const handleImport = () =>
+    run(async () => {
+      const count = await onImportCsv(csvText, csvCurrency);
+      setShowCsvModal(false);
+      return count === 1 ? 'Se importó un insumo al catálogo.' : `Se importaron ${count} insumos al catálogo.`;
+    });
+
+  const open = (item: Partial<CatalogResource>) => {
+    setError('');
+    setEditing(item);
   };
 
   const exportCatalogCsv = () => {
-    const header = 'code,name,category,domain,uom,unitCost,supplier,notes\n';
+    const header = 'code,name,category,domain,uom,unitCost,currency,supplier,notes\n';
     const rows = items
       .map((r) =>
-        [r.code, r.name, r.category, r.domain, r.uom, r.unitCost, r.supplier, r.notes]
+        [r.code, r.name, r.category, r.domain, r.uom, r.unitCost, currencyOf(r), r.supplier, r.notes]
           .map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`)
           .join(',')
       )
@@ -110,7 +146,10 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setShowCsvModal(true)}
+            onClick={() => {
+              setError('');
+              setShowCsvModal(true);
+            }}
             className="btn btn-soft btn-sm"
           >
             <Upload className="h-3.5 w-3.5" />
@@ -119,13 +158,14 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({
           <button
             type="button"
             onClick={() =>
-              setEditing({
+              open({
                 code: '',
                 name: '',
                 category: 'material',
                 domain: 'construction',
                 uom: 'unidad',
                 unitCost: 0,
+                currency: 'MXN',
                 supplier: '',
                 notes: '',
               })
@@ -251,6 +291,21 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({
               />
             </div>
             <div>
+              <label className="label" htmlFor="insumo-moneda">Moneda</label>
+              <select
+                id="insumo-moneda"
+                value={currencyOf(editing)}
+                onChange={(e) => setEditing({ ...editing, currency: e.target.value })}
+                className="field w-full"
+              >
+                {CURRENCY_OPTIONS.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
               <label className="label">Sector</label>
               <select
                 value={editing.domain || 'general'}
@@ -273,7 +328,7 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({
                 className="field w-full"
               />
             </div>
-            <div className="sm:col-span-3">
+            <div className="sm:col-span-2">
               <label className="label">Notas</label>
               <input
                 type="text"
@@ -284,6 +339,7 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({
             </div>
           </div>
 
+          {error && <Notice tone="error">{error}</Notice>}
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             {editing.id ? (
               <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
@@ -309,6 +365,7 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({
               </button>
               <button
                 type="submit"
+                disabled={busy}
                 className="btn btn-primary btn-sm"
               >
                 Guardar Insumo
@@ -332,7 +389,7 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({
             </button>
           </div>
           <p className="text-xs text-slate-500">
-            Columnas admitidas: <code>code, name, category, domain, uom, unitCost, supplier, notes</code>
+            Columnas admitidas: <code>code, name, category, domain, uom, unitCost, currency, supplier, notes</code>
           </p>
           <textarea
             rows={5}
@@ -340,7 +397,8 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({
             onChange={(e) => setCsvText(e.target.value)}
             className="field field-sm w-full p-2.5 num"
           />
-          <div className="flex items-center justify-between">
+          {error && <Notice tone="error">{error}</Notice>}
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <input
               type="file"
               accept=".csv,text/csv"
@@ -349,15 +407,26 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({
                 if (!file) return;
                 file.text().then(setCsvText);
               }}
-              className="text-xs text-slate-600"
+              className="min-w-0 text-xs text-slate-600"
             />
-            <button
-              type="button"
-              onClick={handleImport}
-              className="btn btn-primary btn-sm"
-            >
-              Importar Filas
-            </button>
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-2 text-xs text-slate-600">
+                Si no dice la moneda, es
+                <select value={csvCurrency} onChange={(e) => setCsvCurrency(e.target.value)} className="field field-sm w-auto">
+                  {CURRENCY_OPTIONS.map((c) => (
+                    <option key={c.code}>{c.code}</option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                onClick={handleImport}
+                disabled={busy}
+                className="btn btn-primary btn-sm"
+              >
+                Importar Filas
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -383,12 +452,12 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({
                 </div>
               </div>
               <div className="shrink-0 text-right">
-                <div className="num font-bold text-slate-900">{formatMoney(res.unitCost, 'USD')}</div>
+                <div className="num font-bold text-slate-900">{formatMoney(res.unitCost, currencyOf(res))}</div>
                 <div className="text-[11px] text-slate-500">por {res.uom}</div>
               </div>
             </div>
             <div className="mt-2 flex items-center justify-end gap-1">
-              <button type="button" onClick={() => setEditing(res)} className="btn btn-ghost btn-sm text-sky-700">
+              <button type="button" onClick={() => open(res)} className="btn btn-ghost btn-sm text-sky-700">
                 Editar
               </button>
               <button
@@ -439,14 +508,14 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({
                   <td className="px-4 py-2.5 text-slate-600">{DOMAIN_LABELS[res.domain] || res.domain}</td>
                   <td className="px-4 py-2.5 text-slate-700">{res.uom}</td>
                   <td className="px-4 py-2.5 text-right num font-bold text-slate-900 tabular-nums">
-                    {formatMoney(res.unitCost, 'USD')}
+                    {formatMoney(res.unitCost, currencyOf(res))}
                   </td>
                   <td className="px-4 py-2.5 text-slate-600">{res.supplier}</td>
                   <td className="px-4 py-2.5 text-right">
                     <div className="inline-flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setEditing(res)}
+                        onClick={() => open(res)}
                         className="font-semibold text-sky-700 hover:underline"
                       >
                         Editar

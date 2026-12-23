@@ -23,6 +23,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { PREVIEW_MODE, api } from '../lib/api';
+import { convertBudget, currencyOf, describeConversion, hasPrices } from '../lib/currency';
 import { formatDay } from '../lib/dates';
 import {
   CURRENCY_OPTIONS,
@@ -32,6 +33,8 @@ import {
   formatMoney,
   uid,
 } from '../lib/pricing';
+import { costsFrom } from '../lib/references';
+import type { Rates } from '../lib/useRates';
 import type {
   Budget,
   BudgetSection,
@@ -46,6 +49,7 @@ import type {
   UpaTemplate,
 } from '../types/budget';
 import type { ItemRef } from './AuditModal';
+import { CurrencyDialog } from './CurrencyDialog';
 import { QuoteIndicators } from './QuoteIndicators';
 import { RagAssistModal } from './RagAssistModal';
 import { UpaDrawer } from './UpaDrawer';
@@ -62,7 +66,15 @@ interface BudgetEditorProps {
   templates: UpaTemplate[];
   saving: boolean;
   dirty: boolean;
-  onChange: (next: Budget) => void;
+  /** Otro presupuesto tiene el mismo folio. */
+  repeatedCode: boolean;
+  rates: Rates;
+  /** Mensaje breve en pantalla. */
+  notify: (message: string) => void;
+  /** Recibe cómo cambiar el presupuesto a partir de como esté en ese momento. */
+  onChange: (change: (now: Budget) => Budget) => void;
+  onInsertTemplate: (tpl: UpaTemplate, sectionId: string) => void;
+  onInsertMatch: (match: MemoryMatch, sectionId: string) => void;
   onSave: () => Promise<void>;
   onOpenPreview: (tab: 'quote' | 'upa' | 'explosion') => void;
   onOpenDialog: (kind: BudgetDialog) => void;
@@ -100,7 +112,12 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
   templates,
   saving,
   dirty,
+  repeatedCode,
+  rates,
+  notify,
   onChange,
+  onInsertTemplate,
+  onInsertMatch,
   onSave,
   onOpenPreview,
   onOpenDialog,
@@ -116,6 +133,8 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
   const [templateTargetSection, setTemplateTargetSection] = useState<string | null>(null);
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
   const [activeUpaRef, setActiveUpaRef] = useState<ItemRef | null>(null);
+  /** Moneda elegida que espera a que se diga qué hacer con los precios. */
+  const [newCurrency, setNewCurrency] = useState<string | null>(null);
   const [ragTarget, setRagTarget] = useState<{
     sectionId: string;
     itemId?: string;
@@ -140,14 +159,28 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
   }, [budget.sections, activeUpaRef]);
 
   const updateBudgetField = <K extends keyof Budget>(field: K, value: Budget[K]) => {
-    onChange({ ...budget, [field]: value });
+    onChange((now) => ({ ...now, [field]: value }));
   };
 
   const updateSection = (secId: string, updater: (sec: BudgetSection) => BudgetSection) => {
-    onChange({
-      ...budget,
-      sections: budget.sections.map((sec) => (sec.id === secId ? updater(sec) : sec)),
-    });
+    onChange((now) => ({
+      ...now,
+      sections: now.sections.map((sec) => (sec.id === secId ? updater(sec) : sec)),
+    }));
+  };
+
+  const changeCurrency = (currency: string) => {
+    if (hasPrices(budget)) setNewCurrency(currency);
+    else updateBudgetField('currency', currency);
+  };
+
+  const convertPrices = async (currency: string) => {
+    setNewCurrency(null);
+    const from = currencyOf(budget);
+    const fx = await rates.ready(from, currency);
+    if (!fx) return;
+    onChange((now) => convertBudget(now, currency, fx));
+    notify(describeConversion(from, currency, fx));
   };
 
   const addSection = () => {
@@ -157,14 +190,11 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
       title: `${String(idx).padStart(2, '0')}. Nueva Sección / Capítulo`,
       items: [],
     };
-    onChange({ ...budget, sections: [...budget.sections, next] });
+    onChange((now) => ({ ...now, sections: [...now.sections, next] }));
   };
 
   const deleteSection = (secId: string) => {
-    onChange({
-      ...budget,
-      sections: budget.sections.filter((sec) => sec.id !== secId),
-    });
+    onChange((now) => ({ ...now, sections: now.sections.filter((sec) => sec.id !== secId) }));
   };
 
   const addLineItem = (secId: string, itemType: 'upa' | 'simple') => {
@@ -189,28 +219,15 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
     }
   };
 
-  const insertTemplateIntoSection = (secId: string, tpl: UpaTemplate) => {
-    const newItem: LineItem = {
-      id: uid('item'),
-      code: tpl.code,
-      name: tpl.name,
-      description: tpl.description,
-      uom: tpl.uom,
-      quantity: 1,
-      itemType: 'upa',
-      overrideRates: false,
-      components: tpl.components.map((c) => ({ ...c, id: uid('comp') })),
-    };
-    updateSection(secId, (sec) => ({ ...sec, items: [...sec.items, newItem] }));
-    setTemplateTargetSection(null);
-  };
-
-  const updateLineItem = (secId: string, itemId: string, nextItem: LineItem) => {
-    updateSection(secId, (sec) => ({
+  const changeLineItem = ({ sectionId, itemId }: ItemRef, change: (item: LineItem) => LineItem) => {
+    updateSection(sectionId, (sec) => ({
       ...sec,
-      items: sec.items.map((it) => (it.id === itemId ? nextItem : it)),
+      items: sec.items.map((it) => (it.id === itemId ? change(it) : it)),
     }));
   };
+
+  const updateLineItem = (sectionId: string, itemId: string, nextItem: LineItem) =>
+    changeLineItem({ sectionId, itemId }, () => nextItem);
 
   const duplicateLineItem = (secId: string, item: LineItem) => {
     const copy: LineItem = {
@@ -336,52 +353,15 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
     />
   );
 
-  const applyMemoryToTarget = (match: MemoryMatch) => {
-    if (!ragTarget) return;
-    if (ragTarget.itemId) {
-      updateSection(ragTarget.sectionId, (sec) => ({
-        ...sec,
-        items: sec.items.map((it) => {
-          if (it.id !== ragTarget.itemId) return it;
-          if (match.components && match.components.length > 0) {
-            return {
-              ...it,
-              itemType: 'upa',
-              uom: match.uom || it.uom,
-              components: match.components.map((c) => ({ ...c, id: uid('comp') })),
-            };
-          }
-          return {
-            ...it,
-            itemType: 'simple',
-            uom: match.uom || it.uom,
-            simpleUnitCost: match.unitCost > 0 ? match.unitCost : match.unitPrice,
-          };
-        }),
-      }));
-    } else {
-      insertMemoryItemIntoSection(ragTarget.sectionId, match);
-    }
+  /** Pone en una partida que ya existe el costo o el análisis de una referencia. */
+  const applyMatch = async (target: ItemRef, match: MemoryMatch) => {
     setRagTarget(null);
-  };
-
-  const insertMemoryItemIntoSection = (secId: string, match: MemoryMatch) => {
-    const hasComps = match.components && match.components.length > 0;
-    const newItem: LineItem = {
-      id: uid('item'),
-      code: match.code || `HIS-${Math.floor(100 + Math.random() * 899)}`,
-      name: match.name,
-      description: match.description || '',
-      internalNote: `Referencia: ${match.sourceLabel}`,
-      uom: match.uom || 'unidad',
-      quantity: 1,
-      itemType: hasComps ? 'upa' : 'simple',
-      simpleUnitCost: hasComps ? 0 : (match.unitCost > 0 ? match.unitCost : match.unitPrice),
-      overrideRates: false,
-      components: hasComps ? match.components.map((c) => ({ ...c, id: uid('comp') })) : [],
-    };
-    updateSection(secId, (sec) => ({ ...sec, items: [...sec.items, newItem] }));
-    setRagTarget(null);
+    const [from, to] = [currencyOf(match), currencyOf(budget)];
+    const fx = await rates.ready(from, to);
+    if (!fx) return;
+    const costs = costsFrom(match, to, fx);
+    changeLineItem(target, (it) => ({ ...it, uom: match.uom || it.uom, ...costs }));
+    if (from !== to) notify(describeConversion(from, to, fx));
   };
 
   const itemActions = (secId: string, rawItem: LineItem) => (
@@ -446,6 +426,11 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
                 aria-label="Código del presupuesto"
                 className="w-36 rounded-full border border-transparent bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700 transition hover:bg-slate-200 focus:border-sky-500 focus:bg-white focus:outline-none dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 dark:focus:bg-slate-900"
               />
+              {repeatedCode && (
+                <span className="chip bg-amber-50 text-amber-700" title="Otro presupuesto tiene este mismo folio">
+                  Folio repetido
+                </span>
+              )}
               <select
                 value={budget.domain}
                 onChange={(e) => updateBudgetField('domain', e.target.value as DomainType)}
@@ -598,7 +583,7 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
                   <label className="label">Moneda</label>
                   <select
                     value={budget.currency}
-                    onChange={(e) => updateBudgetField('currency', e.target.value)}
+                    onChange={(e) => changeCurrency(e.target.value)}
                     className="field field-sm bg-white"
                   >
                     {CURRENCY_OPTIONS.map((c) => (
@@ -798,7 +783,7 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
         </div>
       </div>
 
-      <QuoteIndicators budget={budget} computed={computed} onChange={(patch) => onChange({ ...budget, ...patch })} />
+      <QuoteIndicators budget={budget} computed={computed} onChange={(patch) => onChange((now) => ({ ...now, ...patch }))} />
 
       {/* Secciones y partidas */}
       <div className="space-y-6">
@@ -877,7 +862,10 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
                       <button
                         key={tpl.id}
                         type="button"
-                        onClick={() => insertTemplateIntoSection(sec.id, tpl)}
+                        onClick={() => {
+                          setTemplateTargetSection(null);
+                          onInsertTemplate(tpl, sec.id);
+                        }}
                         className="tile card-hover p-4 text-left"
                       >
                         <div className="flex items-center justify-between text-[11px] text-slate-400">
@@ -1154,7 +1142,8 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
           budget={budget}
           item={activeItem}
           catalog={catalog}
-          onChange={(updated) => updateLineItem(activeUpaRef.sectionId, activeUpaRef.itemId, updated)}
+          rates={rates}
+          onChange={(change) => changeLineItem(activeUpaRef, change)}
           onSaveAsTemplate={(it) => onSaveAsTemplate(it)}
           onClose={() => setActiveUpaRef(null)}
         />
@@ -1165,8 +1154,9 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
         <Suspense fallback={null}>
           <PlanTakeoffModal
             budget={budget}
-            onApply={(next) => {
-              onChange(next);
+            rates={rates}
+            onApply={(change) => {
+              onChange(change);
               setShowTakeoff(false);
             }}
             onClose={() => setShowTakeoff(false)}
@@ -1179,15 +1169,37 @@ export const BudgetEditor: React.FC<BudgetEditorProps> = ({
         <RagAssistModal
           initialQuery={ragTarget.initialQuery}
           targetUom={ragTarget.uom}
-          currency={cur}
+          currency={currencyOf(budget)}
+          rates={rates}
           title={
             ragTarget.itemId
               ? 'Sugerencias del histórico para esta partida'
               : 'Insertar desde memoria histórica (RAG)'
           }
-          onApplyPrice={ragTarget.itemId ? applyMemoryToTarget : undefined}
-          onInsertItem={(match) => insertMemoryItemIntoSection(ragTarget.sectionId, match)}
+          onApplyPrice={
+            ragTarget.itemId
+              ? (match) => applyMatch({ sectionId: ragTarget.sectionId, itemId: ragTarget.itemId! }, match)
+              : undefined
+          }
+          onInsertItem={(match) => {
+            setRagTarget(null);
+            onInsertMatch(match, ragTarget.sectionId);
+          }}
           onClose={() => setRagTarget(null)}
+        />
+      )}
+
+      {newCurrency && (
+        <CurrencyDialog
+          budget={budget}
+          currency={newCurrency}
+          fx={rates.fx}
+          onConvert={() => convertPrices(newCurrency)}
+          onRelabel={() => {
+            updateBudgetField('currency', newCurrency);
+            setNewCurrency(null);
+          }}
+          onClose={() => setNewCurrency(null)}
         />
       )}
     </div>

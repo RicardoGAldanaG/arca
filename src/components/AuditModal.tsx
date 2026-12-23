@@ -31,6 +31,12 @@ const GROUPS: { severity: FindingSeverity; title: string; icon: typeof Info; loo
 
 const LOOK = Object.fromEntries(GROUPS.map((g) => [g.severity, g])) as Record<FindingSeverity, (typeof GROUPS)[number]>;
 
+/** Hallazgos que se corrigen tomando el costo del catálogo. */
+const CATALOG_FIXES: Record<string, string> = {
+  unconverted: 'Convertir estos precios',
+  catalog_price: 'Usar los precios del catálogo',
+};
+
 /** Partidas que se ven sin desplegar la lista completa. */
 const VISIBLE_ROWS = 4;
 
@@ -110,13 +116,13 @@ export function AuditModal({
                 <h4 className="px-1 text-sm font-semibold text-slate-900">{title}</h4>
                 {group.map((finding) => (
                   <FindingCard key={finding.kind} finding={finding} onOpenItem={onOpenItem}>
-                    {finding.kind === 'catalog_price' && !PREVIEW_MODE && (
+                    {finding.kind in CATALOG_FIXES && !PREVIEW_MODE && (
                       <button
                         type="button"
-                        onClick={() => onUseCatalogPrices(result.catalogFixes)}
+                        onClick={() => onUseCatalogPrices(result.catalogFixes.filter((fix) => fix.kind === finding.kind))}
                         className="btn btn-soft btn-sm"
                       >
-                        Usar los precios del catálogo
+                        {CATALOG_FIXES[finding.kind]}
                       </button>
                     )}
                   </FindingCard>

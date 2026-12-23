@@ -1,63 +1,49 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Notice } from './Modal';
-import { PREVIEW_MODE, api } from '../lib/api';
-import { formatDay } from '../lib/dates';
+import { PREVIEW_MODE } from '../lib/api';
+import { isOldRate } from '../lib/currency';
+import { formatDay, localDay } from '../lib/dates';
 import { summarizePortfolio } from '../lib/portfolio';
 import { CURRENCY_OPTIONS, STATUS_META, computeBudget, formatMoney, formatQty } from '../lib/pricing';
+import type { Rates } from '../lib/useRates';
 import type { Budget, BudgetStatus } from '../types/budget';
-import type { FxRates } from '../types/revisions';
 
 const REPORT_KEY = 'arca_cartera_moneda';
-const NO_RATES: FxRates = { base: 'MXN', rates: {} };
-/** Días a partir de los que un tipo de cambio se marca como viejo. */
-const OLD_RATE_DAYS = 30;
 
 const messageOf = (err: unknown, fallback: string) => (err instanceof Error && err.message ? err.message : fallback);
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-function localToday(): string {
-  const now = new Date();
-  return [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
-}
-
 interface PortfolioProps {
+  /** Los del equipo, sin los de ejemplo. */
   budgets: Budget[];
+  rates: Rates;
+  /** Cuántos presupuestos de ejemplo hay. */
+  samples: number;
+  onRemoveSamples: () => void;
   onOpen: (budgetId: string) => void;
 }
 
 /** Todos los presupuestos en una sola moneda: cuánto hay enviado, aprobado y con qué margen. */
-export function Portfolio({ budgets, onOpen }: PortfolioProps) {
-  const [fx, setFx] = useState<FxRates | null>(null);
-  const [error, setError] = useState('');
+export function Portfolio({ budgets, rates, samples, onRemoveSamples, onOpen }: PortfolioProps) {
+  const { fx, loading, error, refresh } = rates;
   const [status, setStatus] = useState<BudgetStatus | 'all'>('all');
   const [chosen, setChosen] = useState(() => {
     try {
-      return localStorage.getItem(REPORT_KEY) || NO_RATES.base;
+      return localStorage.getItem(REPORT_KEY) || fx.base;
     } catch {
-      return NO_RATES.base;
+      return fx.base;
     }
   });
 
+  // Alguien del equipo pudo cambiarlos desde que se abrió la app.
   useEffect(() => {
-    let current = true;
-    api
-      .fxRates()
-      .then((rates) => current && setFx(rates))
-      .catch((err) => {
-        if (!current) return;
-        setFx(NO_RATES);
-        setError(messageOf(err, 'No se pudieron cargar los tipos de cambio.'));
-      });
-    return () => {
-      current = false;
-    };
-  }, []);
+    refresh();
+  }, [refresh]);
 
-  const rates = fx ?? NO_RATES;
-  const currencies = [rates.base, ...Object.keys(rates.rates).sort()];
-  const report = currencies.includes(chosen) ? chosen : rates.base;
+  const currencies = [fx.base, ...Object.keys(fx.rates).sort()];
+  const report = currencies.includes(chosen) ? chosen : fx.base;
   const computed = useMemo(() => budgets.map(computeBudget), [budgets]);
-  const data = useMemo(() => summarizePortfolio(computed, report, rates, localToday()), [computed, report, rates]);
+  const data = useMemo(() => summarizePortfolio(computed, report, fx, localDay()), [computed, report, fx]);
 
   const chooseReport = (code: string) => {
     setChosen(code);
@@ -68,7 +54,7 @@ export function Portfolio({ budgets, onOpen }: PortfolioProps) {
     }
   };
 
-  if (!fx) return <div className="card p-16 text-center text-sm text-slate-500">Cargando cartera…</div>;
+  if (loading) return <div className="card p-16 text-center text-sm text-slate-500">Cargando cartera…</div>;
 
   const money = (value: number) => formatMoney(value, report);
   /** Sin centavos, para las cifras grandes. */
@@ -114,6 +100,16 @@ export function Portfolio({ budgets, onOpen }: PortfolioProps) {
       </div>
 
       {error && <Notice tone="error">{error}</Notice>}
+      {samples > 0 && (
+        <Notice tone="info">
+          {samples === 1 ? 'Hay un presupuesto de ejemplo que no cuenta aquí.' : `Hay ${samples} presupuestos de ejemplo que no cuentan aquí.`}{' '}
+          {!PREVIEW_MODE && (
+            <button type="button" onClick={onRemoveSamples} className="cursor-pointer font-semibold underline underline-offset-2">
+              {samples === 1 ? 'Quitarlo' : 'Quitarlos'}
+            </button>
+          )}
+        </Notice>
+      )}
       {excluded > 0 && (
         <Notice tone="info">
           {excluded === 1 ? 'Un presupuesto no está sumado' : `${excluded} presupuestos no están sumados`}: falta el tipo de
@@ -174,7 +170,7 @@ export function Portfolio({ budgets, onOpen }: PortfolioProps) {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {rows.map(({ budget: b, total }) => {
-                  const expired = b.status === 'sent' && b.validUntil < localToday();
+                  const expired = b.status === 'sent' && b.validUntil < localDay();
                   const chip = <span className={`chip ${STATUS_META[b.status].badge}`}>{STATUS_META[b.status].short}</span>;
                   return (
                     <tr key={b.id} onClick={() => onOpen(b.id)} className="cursor-pointer align-top">
@@ -231,7 +227,7 @@ export function Portfolio({ budgets, onOpen }: PortfolioProps) {
               </ul>
             </section>
           )}
-          <RatesCard fx={fx} inUse={[...new Set(budgets.map((b) => b.currency))]} onSaved={setFx} />
+          <RatesCard rates={rates} inUse={[...new Set(budgets.map((b) => b.currency))]} />
         </div>
       </div>
     </div>
@@ -239,14 +235,14 @@ export function Portfolio({ budgets, onOpen }: PortfolioProps) {
 }
 
 interface RatesCardProps {
-  fx: FxRates;
+  rates: Rates;
   /** Monedas de los presupuestos. */
   inUse: string[];
-  onSaved: (fx: FxRates) => void;
 }
 
 /** Tipos de cambio que captura el equipo, con su fecha. ARCA no los busca ni supone ninguno. */
-function RatesCard({ fx, inUse, onSaved }: RatesCardProps) {
+function RatesCard({ rates, inUse }: RatesCardProps) {
+  const { fx } = rates;
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -261,7 +257,7 @@ function RatesCard({ fx, inUse, onSaved }: RatesCardProps) {
     setBusy(true);
     setError('');
     try {
-      onSaved(await api.saveFxRates(Object.fromEntries(changed.map(([code, value]) => [code, value.trim() ? Number(value) : null]))));
+      await rates.save(Object.fromEntries(changed.map(([code, value]) => [code, value.trim() ? Number(value) : null])));
       setDraft({});
     } catch (err) {
       setError(messageOf(err, 'No se pudieron guardar.'));
@@ -273,13 +269,16 @@ function RatesCard({ fx, inUse, onSaved }: RatesCardProps) {
   return (
     <form onSubmit={save} className="card p-5 sm:p-6">
       <h2 className="text-lg font-bold tracking-tight text-slate-900">Tipos de cambio</h2>
-      <p className="mt-0.5 text-xs text-slate-500">Cuántos pesos ({fx.base}) vale una unidad. Los pones tú: ARCA no los busca.</p>
+      <p className="mt-0.5 text-xs text-slate-500">
+        Cuántos pesos ({fx.base}) vale una unidad. Los pones tú: ARCA no los busca. También
+        convierten los precios que agregas en otra moneda.
+      </p>
 
       {codes.length > 0 && (
         <ul className="mt-5 space-y-4">
           {codes.map((code) => {
             const rate = fx.rates[code];
-            const age = rate ? (Date.now() - new Date(rate.updatedAt).getTime()) / 86_400_000 : 0;
+            const old = Boolean(rate) && isOldRate(rate.updatedAt);
             return (
               <li key={code}>
                 <label className="flex items-center gap-2 text-sm text-slate-700">
@@ -297,9 +296,9 @@ function RatesCard({ fx, inUse, onSaved }: RatesCardProps) {
                   />
                   {fx.base}
                 </label>
-                <p className={`mt-1 text-xs ${rate && age <= OLD_RATE_DAYS ? 'text-slate-500' : 'text-amber-700'}`}>
+                <p className={`mt-1 text-xs ${rate && !old ? 'text-slate-500' : 'text-amber-700'}`}>
                   {rate
-                    ? [`${age > OLD_RATE_DAYS ? 'Viejo: ' : ''}${formatDay(rate.updatedAt)}`, rate.updatedBy].filter(Boolean).join(' · ')
+                    ? [`${old ? 'Viejo: ' : ''}${formatDay(rate.updatedAt)}`, rate.updatedBy].filter(Boolean).join(' · ')
                     : 'Falta: sus presupuestos no se suman'}
                 </p>
               </li>

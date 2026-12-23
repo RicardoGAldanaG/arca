@@ -13,13 +13,16 @@ import {
   X,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
+import { currencyOf, missingRates } from '../lib/currency';
 import { formatMoney, UOM_OPTIONS } from '../lib/pricing';
-import { applyRows, candidateCost, candidateCurrency, chosen, foreignCurrencies, forgetMaterial, rowsFromItems, type TakeoffRow } from '../lib/takeoff/apply';
+import { referenceCost } from '../lib/references';
+import { applyRows, chosen, chosenCurrencies, estimateCost, forgetMaterial, rowsFromItems, selectedRows, type TakeoffRow } from '../lib/takeoff/apply';
 import { dxfUnit, parseDxf, summarizeDxf, type DxfRaw } from '../lib/takeoff/dxf';
 import { ACCEPT, binaryDxf, checkFile, decodeText, formatBytes, MAX_MEDIA_BYTES, prepareImage, toBase64, type TakeoffKind } from '../lib/takeoff/files';
 import { fmt, UNIT_LABELS, type LengthUnit, type UpAxis } from '../lib/takeoff/geometry';
 import { readIfc, summarizeIfc, type IfcMeasure } from '../lib/takeoff/ifc';
 import { loadModel, measureModel, modelUnit, summarizeModel, type LoadedModel, type ModelMeasure } from '../lib/takeoff/model3d';
+import type { Rates } from '../lib/useRates';
 import type { Budget } from '../types/budget';
 import type {
   LocalReading,
@@ -34,7 +37,9 @@ import type {
 
 interface PlanTakeoffModalProps {
   budget: Budget;
-  onApply: (next: Budget, info: { added: number; created: number }) => void;
+  rates: Rates;
+  /** Recibe cómo cambiar el presupuesto a partir de como esté en ese momento. */
+  onApply: (change: (now: Budget) => Budget) => void;
   onClose: () => void;
 }
 
@@ -77,8 +82,8 @@ const sameUom = (a: string, b: string) => {
 const errorText = (err: unknown) =>
   err instanceof ApiError || err instanceof Error ? err.message : 'Ocurrió un error inesperado. Intenta de nuevo.';
 
-export const PlanTakeoffModal: React.FC<PlanTakeoffModalProps> = ({ budget, onApply, onClose }) => {
-  const currency = (budget.currency || 'MXN').toUpperCase();
+export const PlanTakeoffModal: React.FC<PlanTakeoffModalProps> = ({ budget, rates, onApply, onClose }) => {
+  const currency = currencyOf(budget);
   const [config, setConfig] = useState<TakeoffConfig | null>(null);
   const [rules, setRules] = useState('');
   const [rulesOpen, setRulesOpen] = useState(false);
@@ -106,7 +111,6 @@ export const PlanTakeoffModal: React.FC<PlanTakeoffModalProps> = ({ budget, onAp
   const [rowsAi, setRowsAi] = useState<TakeoffRow[]>([]);
   const [pricing, setPricing] = useState(false);
   const [pricingError, setPricingError] = useState('');
-  const [rates, setRates] = useState<Record<string, string>>({});
   const [target, setTarget] = useState('auto');
   const [useSurface, setUseSurface] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -137,13 +141,15 @@ export const PlanTakeoffModal: React.FC<PlanTakeoffModalProps> = ({ budget, onAp
     return () => clearInterval(timer);
   }, [phase]);
 
+  // Si encima se está pidiendo un tipo de cambio, Escape solo cierra esa ventana.
+  const asking = rates.question !== null;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && phase !== 'busy') onClose();
+      if (event.key === 'Escape' && phase !== 'busy' && !asking) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [phase, onClose]);
+  }, [phase, asking, onClose]);
 
   const aiEnabled = !!config?.aiEnabled;
   const rows = tab === 'ia' && ai ? rowsAi : rowsLocal;
@@ -429,27 +435,16 @@ export const PlanTakeoffModal: React.FC<PlanTakeoffModalProps> = ({ budget, onAp
 
   const updateRow = (key: string, patch: Partial<TakeoffRow>) => setRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)));
 
-  const foreign = foreignCurrencies(rows, currency);
-  const parsedRates: Record<string, number> = {};
-  for (const cur of foreign) parsedRates[cur] = parseFloat((rates[cur] || '').replace(',', '.'));
-  const missingRate = foreign.some((cur) => !(parsedRates[cur] > 0));
-  const selected = rows.filter((r) => r.include && r.quantity > 0 && r.concept.trim());
-  const estimate = selected.reduce((acc, r) => {
-    const c = chosen(r);
-    if (!c) return acc;
-    const cur = candidateCurrency(c, currency);
-    const rate = cur === currency ? 1 : parsedRates[cur] || 0;
-    return acc + r.quantity * candidateCost(c) * rate;
-  }, 0);
+  const selected = selectedRows(rows);
+  const currencies = [currency, ...chosenCurrencies(rows)];
+  const missing = missingRates(currencies, rates.fx);
+  const estimate = estimateCost(rows, currency, rates.fx);
 
-  const apply = () => {
-    if (!selected.length || missingRate) return;
-    const result = applyRows(budget, rows, {
-      target,
-      rates: parsedRates,
-      surfaceM2: useSurface && view?.totalAreaM2 ? view.totalAreaM2 : null,
-    });
-    onApply(result.budget, { added: result.added, created: result.created });
+  const apply = async () => {
+    const fx = await rates.ready(...currencies);
+    if (!fx) return;
+    const surfaceM2 = useSurface && view?.totalAreaM2 ? view.totalAreaM2 : null;
+    onApply((now) => applyRows(now, rows, { target, fx, surfaceM2 }));
   };
 
   const uomChoices = (current: string) => (UOM_OPTIONS.includes(current) ? UOM_OPTIONS : [current, ...UOM_OPTIONS]);
@@ -806,7 +801,7 @@ export const PlanTakeoffModal: React.FC<PlanTakeoffModalProps> = ({ budget, onAp
                                   <option value={-1}>Sin precio (capturarlo después)</option>
                                   {row.candidates.map((c, k) => (
                                     <option key={c.id || k} value={k}>
-                                      {`${c.name} — ${formatMoney(candidateCost(c), candidateCurrency(c, currency))}/${c.uom}${
+                                      {`${c.name} — ${formatMoney(referenceCost(c), currencyOf(c))}/${c.uom}${
                                         c.unitCost > 0 ? '' : ' (precio de venta)'
                                       } · ${SOURCE_SHORT[c.sourceKind]}${
                                         sameUom(c.uom, row.uom) ? '' : ' · otra unidad'
@@ -842,30 +837,6 @@ export const PlanTakeoffModal: React.FC<PlanTakeoffModalProps> = ({ budget, onAp
                 </div>
               )}
 
-              {foreign.length > 0 && (
-                <div className="card space-y-2 p-4">
-                  <div className="text-sm font-semibold text-slate-900">Tipo de cambio</div>
-                  <p className="text-xs text-slate-500">Algunos precios elegidos vienen en otra moneda; se convierten a {currency} al agregarlos.</p>
-                  <div className="flex flex-wrap gap-3">
-                    {foreign.map((cur) => (
-                      <label key={cur} className="flex items-center gap-2 text-sm text-slate-700">
-                        <span className="num">1 {cur} =</span>
-                        <input
-                          type="number"
-                          min="0"
-                          step="any"
-                          inputMode="decimal"
-                          value={rates[cur] || ''}
-                          onChange={(e) => setRates((prev) => ({ ...prev, [cur]: e.target.value }))}
-                          className="field field-sm num w-28 text-right"
-                          aria-label={`Tipo de cambio de ${cur} a ${currency}`}
-                        />
-                        <span className="num">{currency}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-              )}
             </>
           )}
         </div>
@@ -895,10 +866,16 @@ export const PlanTakeoffModal: React.FC<PlanTakeoffModalProps> = ({ budget, onAp
                   <RefreshCw className="h-3.5 w-3.5" />
                   Otro archivo
                 </button>
-                {estimate > 0 && (
-                  <span className="text-xs text-slate-500">
-                    Costo directo de referencia: <strong className="num text-slate-800">{formatMoney(estimate, currency)}</strong>
+                {estimate === null ? (
+                  <span className="text-xs text-amber-700">
+                    Hay precios en {missing.join(' y ')}: al agregar te pido su tipo de cambio.
                   </span>
+                ) : (
+                  estimate > 0 && (
+                    <span className="text-xs text-slate-500">
+                      Costo directo de referencia: <strong className="num text-slate-800">{formatMoney(estimate, currency)}</strong>
+                    </span>
+                  )
                 )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -910,11 +887,10 @@ export const PlanTakeoffModal: React.FC<PlanTakeoffModalProps> = ({ budget, onAp
                     </option>
                   ))}
                 </select>
-                <button type="button" onClick={apply} disabled={!selected.length || missingRate} className="btn btn-primary btn-sm">
+                <button type="button" onClick={apply} disabled={!selected.length} className="btn btn-primary btn-sm">
                   Agregar {selected.length} partida{selected.length === 1 ? '' : 's'}
                 </button>
               </div>
-              {missingRate && <div className="text-xs text-amber-700 sm:basis-full sm:text-right">Escribe el tipo de cambio para continuar.</div>}
             </div>
           )}
         </div>

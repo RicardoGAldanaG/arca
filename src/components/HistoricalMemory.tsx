@@ -12,8 +12,12 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { MemoryStats } from './MemoryStats';
+import { Equivalent } from './RatePrompt';
 import { api } from '../lib/api';
+import { currencyOf } from '../lib/currency';
 import { CURRENCY_OPTIONS, formatMoney, formatQty } from '../lib/pricing';
+import type { Rates } from '../lib/useRates';
 import type {
   Budget,
   DomainType,
@@ -26,6 +30,7 @@ import type {
 
 interface HistoricalMemoryProps {
   activeBudget: Budget | null;
+  rates: Rates;
   onImportAsBudget: (doc: ExtractedDoc) => Promise<void>;
   onInsertMatchIntoBudget: (match: MemoryMatch) => void;
   onExtractCatalogFromDoc: (doc: ExtractedDoc) => Promise<number>;
@@ -60,6 +65,7 @@ function fileToBase64(file: File): Promise<string> {
 
 export const HistoricalMemory: React.FC<HistoricalMemoryProps> = ({
   activeBudget,
+  rates,
   onImportAsBudget,
   onInsertMatchIntoBudget,
   onExtractCatalogFromDoc,
@@ -84,17 +90,20 @@ export const HistoricalMemory: React.FC<HistoricalMemoryProps> = ({
     setGeminiConfigured(res.geminiConfigured);
   }, []);
 
+  const currency = activeBudget ? currencyOf(activeBudget) : 'MXN';
+  const { fx } = rates;
+
   const runSearch = useCallback(async (qText: string) => {
     setSearching(true);
     try {
-      const res = await api.searchMemory(qText, '', 25);
+      const res = await api.searchMemory(qText, '', 25, currency);
       setResults(res.results);
       setStats(res.priceStats);
       setCorpusSize(res.corpusSize);
     } finally {
       setSearching(false);
     }
-  }, []);
+  }, [currency]);
 
   useEffect(() => {
     loadDocs();
@@ -105,7 +114,8 @@ export const HistoricalMemory: React.FC<HistoricalMemoryProps> = ({
       runSearch(query);
     }, 180);
     return () => clearTimeout(timer);
-  }, [query, runSearch]);
+    // Con otro tipo de cambio el rango de precios es otro.
+  }, [query, runSearch, fx]);
 
   const notify = (msg: string) => {
     setStatusMsg(msg);
@@ -506,21 +516,7 @@ export const HistoricalMemory: React.FC<HistoricalMemoryProps> = ({
           </div>
 
           {stats && (
-            <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-              {[
-                ['Mínimo', stats.min],
-                ['Promedio', stats.avg],
-                ['Mediana', stats.median],
-                ['Máximo', stats.max],
-              ].map(([label, val]) => (
-                <div key={String(label)} className="tile p-3.5">
-                  <div className="eyebrow">{label} ({stats.count})</div>
-                  <div className="num mt-0.5 text-base font-bold text-slate-900">
-                    {formatMoney(Number(val), activeBudget?.currency || 'USD')}
-                  </div>
-                </div>
-              ))}
-            </div>
+            <MemoryStats className="mt-4" stats={stats} onAddRate={(missing) => rates.ready(currency, ...missing)} />
           )}
 
           <div className="mt-4 space-y-2.5">
@@ -544,7 +540,7 @@ export const HistoricalMemory: React.FC<HistoricalMemoryProps> = ({
                       <div className="mt-1 font-semibold text-slate-900">{m.name}</div>
                       <div className="mt-0.5 flex flex-wrap gap-3 text-xs text-slate-500">
                         <span>UM: <strong>{m.uom}</strong></span>
-                        <span>Costo: <strong className="num">{formatMoney(m.unitCost, m.currency)}</strong></span>
+                        <span>Costo: <strong className="num">{formatMoney(m.unitCost, currencyOf(m))}</strong></span>
                         {m.components.length > 0 && (
                           <span className="text-sky-700">{m.components.length} insumos APU</span>
                         )}
@@ -554,8 +550,9 @@ export const HistoricalMemory: React.FC<HistoricalMemoryProps> = ({
                     <div className="flex items-center justify-between gap-3 sm:justify-end">
                       <div className="text-left sm:text-right">
                         <div className="num text-base font-bold text-slate-900">
-                          {formatMoney(m.unitPrice, m.currency)}
+                          {formatMoney(m.unitPrice, currencyOf(m))}
                         </div>
+                        <Equivalent value={m.unitPrice} from={currencyOf(m)} to={currency} fx={fx} />
                         <div className="text-[11px] text-slate-400">por {m.uom}</div>
                       </div>
                       <button

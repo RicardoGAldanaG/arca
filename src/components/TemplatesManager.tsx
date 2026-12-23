@@ -1,11 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowRight, Layers, Search, Trash2 } from 'lucide-react';
+import { Equivalent } from './RatePrompt';
+import { currencyOf } from '../lib/currency';
 import { CATEGORY_META, computeLineItem, formatMoney } from '../lib/pricing';
 import type { Budget, DomainType, UpaTemplate } from '../types/budget';
+import type { FxRates } from '../types/revisions';
 
 interface TemplatesManagerProps {
   templates: UpaTemplate[];
   activeBudget: Budget | null;
+  fx: FxRates;
   onInsertTemplate: (tpl: UpaTemplate) => void;
   onDeleteTemplate: (id: string) => Promise<void>;
 }
@@ -20,6 +24,7 @@ const DOMAIN_LABELS: Record<DomainType, string> = {
 export const TemplatesManager: React.FC<TemplatesManagerProps> = ({
   templates,
   activeBudget,
+  fx,
   onInsertTemplate,
   onDeleteTemplate,
 }) => {
@@ -93,7 +98,7 @@ export const TemplatesManager: React.FC<TemplatesManagerProps> = ({
             }
           );
 
-          const cur = activeBudget?.currency ?? 'USD';
+          const cur = currencyOf(tpl);
           const c = preview.computed;
 
           return (
@@ -134,6 +139,7 @@ export const TemplatesManager: React.FC<TemplatesManagerProps> = ({
                     {formatMoney(c.unitPrice, cur)}
                     <span className="ml-1 text-sm font-medium text-slate-400">/ {tpl.uom}</span>
                   </div>
+                  {activeBudget && <Equivalent value={c.unitPrice} from={cur} to={currencyOf(activeBudget)} fx={fx} />}
                 </div>
 
                 <div className="mt-4 grid grid-cols-3 gap-2 text-xs">

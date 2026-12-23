@@ -6,7 +6,10 @@ import re
 import statistics
 import unicodedata
 from collections import Counter
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+
+from ingest import same_uom
+from pricing import BASE_CURRENCY, convert
 
 STOPWORDS = {
     "de", "del", "la", "las", "el", "los", "un", "una", "unos", "unas",
@@ -136,7 +139,7 @@ def _build_corpus_records(
                 "quantity": 1.0,
                 "unitCost": round(direct_cost, 4),
                 "unitPrice": round(direct_cost, 4),
-                "currency": "USD",
+                "currency": tpl.get("currency") or "USD",
                 "components": tpl.get("components") or [],
                 "tokens": tokenize(search_text),
                 "trigrams": char_trigrams(tpl.get("name", "")),
@@ -159,7 +162,7 @@ def _build_corpus_records(
                 "quantity": 1.0,
                 "unitCost": float(res.get("unitCost") or 0),
                 "unitPrice": float(res.get("unitCost") or 0),
-                "currency": "USD",
+                "currency": res.get("currency") or "USD",
                 "components": [],
                 "tokens": tokenize(search_text),
                 "trigrams": char_trigrams(res.get("name", "")),
@@ -177,7 +180,10 @@ def search_memory(
     catalog: List[Dict[str, Any]],
     limit: int = 20,
     uom_filter: str = "",
+    currency: str = BASE_CURRENCY,
+    rates: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
+    """Lo que hay en la Memoria parecido a la búsqueda, y el rango de sus precios en la moneda que se pide."""
     records = _build_corpus_records(historical_items, budgets, templates, catalog)
     q_norm = normalize_text(query)
 
@@ -191,21 +197,37 @@ def search_memory(
 
     top = _rank(records, _corpus_stats(records), query, uom_filter)[:limit]
 
-    prices = [r["unitPrice"] for r in top if r["unitPrice"] > 0]
-    price_stats = None
-    if prices:
-        price_stats = {
-            "count": len(prices),
-            "min": round(min(prices), 2),
-            "avg": round(statistics.mean(prices), 2),
-            "median": round(statistics.median(prices), 2),
-            "max": round(max(prices), 2),
-        }
-
     return {
         "results": top,
-        "priceStats": price_stats,
+        "priceStats": _price_stats(top, uom_filter, currency, rates or {}),
         "corpusSize": len(records),
+    }
+
+
+def _price_stats(
+    found: List[Dict[str, Any]], uom: str, currency: str, rates: Dict[str, Any]
+) -> Optional[Dict[str, Any]]:
+    """Rango de precios de lo encontrado. Solo junta lo comparable: un precio por m2 no se promedia con uno por pieza,
+    ni pesos con dólares, ni una partida completa con el material suelto del catálogo."""
+    priced = [r for r in found if r["unitPrice"] > 0]
+    if not priced:
+        return None
+    wanted = uom if uom and any(same_uom(r["uom"], uom) for r in priced) else priced[0]["uom"]
+    same = [r for r in priced if same_uom(r["uom"], wanted)]
+    same = [r for r in same if r["sourceKind"] != "catalog"] or same
+    prices = [convert(r["unitPrice"], r["currency"], currency, rates) for r in same]
+    known = [p for p in prices if p is not None]
+    return {
+        "count": len(known),
+        "uom": wanted,
+        "currency": currency,
+        "withoutRate": sorted({r["currency"] for r, p in zip(same, prices) if p is None}),
+        **({
+            "min": round(min(known), 2),
+            "avg": round(statistics.mean(known), 2),
+            "median": round(statistics.median(known), 2),
+            "max": round(max(known), 2),
+        } if known else {"min": 0, "avg": 0, "median": 0, "max": 0}),
     }
 
 

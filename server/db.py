@@ -8,8 +8,11 @@ import sqlite3
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
+
+from pricing import convert_cost
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 # UPA_DB_PATH permite usar otra base de datos (p. ej. una temporal en los tests).
@@ -17,6 +20,9 @@ DB_PATH = Path(os.environ.get("UPA_DB_PATH") or DATA_DIR / "upa_budgets.db")
 
 # Ejemplos agregados después de la primera versión: se insertan una vez en bases existentes.
 ADDED_SEED_BUDGETS = {"bdg-interiors-01"}
+
+#: Folio sin número («COT», «IMP»): el servidor le pone el que sigue.
+_SERIES = re.compile(r"^[A-Z]{2,6}$")
 
 
 def utc_now() -> str:
@@ -57,6 +63,7 @@ def init_db() -> None:
                 domain TEXT NOT NULL,
                 uom TEXT NOT NULL,
                 unit_cost REAL NOT NULL,
+                currency TEXT NOT NULL DEFAULT 'USD',
                 supplier TEXT DEFAULT '',
                 notes TEXT DEFAULT '',
                 updated_at TEXT NOT NULL
@@ -74,6 +81,7 @@ def init_db() -> None:
                 uom TEXT NOT NULL,
                 description TEXT DEFAULT '',
                 components_json TEXT NOT NULL,
+                currency TEXT NOT NULL DEFAULT 'USD',
                 updated_at TEXT NOT NULL
             );
 
@@ -181,8 +189,16 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_budget_audits_budget ON budget_audits (budget_id);
             """
         )
+        _add_currencies(conn)
         _move_auto_notes(conn)
     seed_if_empty()
+
+
+def _add_currencies(conn: sqlite3.Connection) -> None:
+    """El catálogo y las plantillas nacieron sin moneda, y la pantalla mostraba sus precios en dólares: eso son."""
+    for table in ("catalog_resources", "upa_templates"):
+        if "currency" not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN currency TEXT NOT NULL DEFAULT 'USD'")
 
 
 # Textos que ARCA escribía sola en la descripción de una partida o en las notas del presupuesto para recordar de
@@ -626,27 +642,29 @@ def _seed_interior_design_budget() -> Dict[str, Any]:
     }
 
 
+def _is_empty(conn: sqlite3.Connection, table: str) -> bool:
+    return conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is None
+
+
 def seed_if_empty() -> None:
+    """Datos de ejemplo para empezar. Cada uno entra una sola vez: lo que alguien borra no vuelve al reiniciar."""
     now = utc_now()
     with get_conn() as conn:
-        count = conn.execute("SELECT COUNT(*) FROM budgets").fetchone()[0]
-        if count == 0:
-            for b in _seed_budgets():
+        done = {r["id"] for r in conn.execute("SELECT id FROM seed_log")}
+
+        def first_time(mark: str) -> bool:
+            conn.execute("INSERT OR IGNORE INTO seed_log (id) VALUES (?)", (mark,))
+            return mark not in done
+
+        new_database = _is_empty(conn, "budgets")
+        for b in _seed_budgets():
+            # Los agregados después también entran en bases con datos; no tocan los presupuestos de nadie.
+            if first_time(b["id"]) and (new_database or b["id"] in ADDED_SEED_BUDGETS):
                 conn.execute(
-                    "INSERT INTO budgets (id, code, title, domain, status, payload, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT OR IGNORE INTO budgets (id, code, title, domain, status, payload, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (b["id"], b["code"], b["title"], b["domain"], b["status"], json.dumps(b), now),
                 )
-                conn.execute("INSERT OR IGNORE INTO seed_log (id) VALUES (?)", (b["id"],))
-        else:
-            # Agregar ejemplos nuevos que aún no existan (no toca los presupuestos del usuario)
-            for b in _seed_budgets():
-                already = conn.execute("SELECT 1 FROM seed_log WHERE id = ?", (b["id"],)).fetchone()
-                if b["id"] in ADDED_SEED_BUDGETS and not already:
-                    conn.execute(
-                        "INSERT OR IGNORE INTO budgets (id, code, title, domain, status, payload, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        (b["id"], b["code"], b["title"], b["domain"], b["status"], json.dumps(b), now),
-                    )
-                    conn.execute("INSERT OR IGNORE INTO seed_log (id) VALUES (?)", (b["id"],))
+        if not new_database:
             # Actualizar registros semilla iniciales si siguen en su versión original en inglés
             en_titles = {
                 "bdg-construction-01": "Northside Office Suite Build-Out (Phase 1)",
@@ -661,9 +679,9 @@ def seed_if_empty() -> None:
                         (b["code"], b["title"], json.dumps(b), now, b["id"]),
                     )
 
-        cat_count = conn.execute("SELECT COUNT(*) FROM catalog_resources").fetchone()[0]
-        if cat_count == 0:
-            for r in _seed_catalog():
+        first = first_time("catalogo")
+        if _is_empty(conn, "catalog_resources"):
+            for r in _seed_catalog() if first else ():
                 conn.execute(
                     """
                     INSERT INTO catalog_resources (id, code, name, category, domain, uom, unit_cost, supplier, notes, updated_at)
@@ -684,9 +702,9 @@ def seed_if_empty() -> None:
                         (r["code"], r["name"], r["uom"], r["supplier"], r["notes"], now, r["id"]),
                     )
 
-        tpl_count = conn.execute("SELECT COUNT(*) FROM upa_templates").fetchone()[0]
-        if tpl_count == 0:
-            for t in _seed_templates():
+        first = first_time("plantillas")
+        if _is_empty(conn, "upa_templates"):
+            for t in _seed_templates() if first else ():
                 conn.execute(
                     """
                     INSERT INTO upa_templates (id, code, name, domain, uom, description, components_json, updated_at)
@@ -708,15 +726,35 @@ def seed_if_empty() -> None:
                     )
 
 
-def list_budgets() -> List[Dict[str, Any]]:
+def _identity(budget: Dict[str, Any]) -> Tuple[str, str, str]:
+    return (budget.get("title") or "", budget.get("clientName") or "", budget.get("clientCompany") or "")
+
+
+@lru_cache(maxsize=1)
+def _samples() -> Dict[str, Tuple[str, str, str]]:
+    return {b["id"]: _identity(b) for b in _seed_budgets()}
+
+
+def _is_sample(budget: Dict[str, Any]) -> bool:
+    """Es de ejemplo mientras nadie lo haga suyo cambiándole el título o el cliente."""
+    return _samples().get(str(budget.get("id"))) == _identity(budget)
+
+
+def _from_row(row: sqlite3.Row) -> Dict[str, Any]:
+    data = json.loads(row["payload"])
+    data["updatedAt"] = row["updated_at"]
+    if _is_sample(data):
+        data["sample"] = True
+    return data
+
+
+def list_budgets(samples: bool = True) -> List[Dict[str, Any]]:
+    """Todos los presupuestos, el más reciente primero. Los de ejemplo traen ``sample``; con ``samples=False`` no
+    vienen, porque sus precios no son de nadie y no sirven de referencia."""
     with get_conn() as conn:
         rows = conn.execute("SELECT payload, updated_at FROM budgets ORDER BY updated_at DESC").fetchall()
-    result = []
-    for row in rows:
-        data = json.loads(row["payload"])
-        data["updatedAt"] = row["updated_at"]
-        result.append(data)
-    return result
+    budgets = [_from_row(row) for row in rows]
+    return budgets if samples else [b for b in budgets if not b.get("sample")]
 
 
 class VersionConflict(Exception):
@@ -731,11 +769,7 @@ class VersionConflict(Exception):
 
 def read_budget(conn: sqlite3.Connection, budget_id: str) -> Optional[Dict[str, Any]]:
     row = conn.execute("SELECT payload, updated_at FROM budgets WHERE id = ?", (budget_id,)).fetchone()
-    if not row:
-        return None
-    data = json.loads(row["payload"])
-    data["updatedAt"] = row["updated_at"]
-    return data
+    return _from_row(row) if row else None
 
 
 def write_budget(conn: sqlite3.Connection, budget: Dict[str, Any]) -> Dict[str, Any]:
@@ -743,6 +777,7 @@ def write_budget(conn: sqlite3.Connection, budget: Dict[str, Any]) -> Dict[str, 
     budget_id = budget.get("id") or f"bdg-{uuid.uuid4().hex[:8]}"
     budget["id"] = budget_id
     budget["updatedAt"] = now
+    budget.pop("sample", None)  # se calcula al leer
     conn.execute(
         """
         INSERT INTO budgets (id, code, title, domain, status, payload, updated_at)
@@ -765,6 +800,8 @@ def write_budget(conn: sqlite3.Connection, budget: Dict[str, Any]) -> Dict[str, 
             now,
         ),
     )
+    if _is_sample(budget):
+        budget["sample"] = True
     return budget
 
 
@@ -794,13 +831,52 @@ def budget_versions() -> Dict[str, str]:
         return {r["id"]: r["updated_at"] for r in conn.execute("SELECT id, updated_at FROM budgets")}
 
 
+def _new_code(conn: sqlite3.Connection, budget: Dict[str, Any]) -> str:
+    """Folio de un presupuesto nuevo, que no repite el de ningún otro.
+
+    Con solo la serie («COT») da el número que sigue al más alto de ese año. El último queda anotado: si se borra un
+    presupuesto su número no se vuelve a dar, porque esa cotización pudo haberse mandado. Los de ejemplo no cuentan.
+    A un folio completo que ya existe, como el de una copia, le agrega -2, -3…"""
+    code = str(budget.get("code") or "COT").strip()
+    rows = conn.execute("SELECT id, code, payload FROM budgets").fetchall()
+    taken = {row["code"].strip() for row in rows}
+    if not _SERIES.match(code):
+        free, copy = code, 2
+        while free in taken:
+            free, copy = f"{code}-{copy}", copy + 1
+        return free
+
+    issued = str(budget.get("issueDate") or "")[:4]
+    series = f"{code}-{issued if issued.isdigit() else utc_now()[:4]}"
+    numbered = re.compile(rf"{series}-(\d{{1,5}})(?!\d)")
+    last = conn.execute("SELECT value FROM settings WHERE key = ?", (f"folio:{series}",)).fetchone()
+    number = int(last["value"]) if last else 0
+    for row in rows:
+        used = numbered.match(row["code"].strip())
+        if used and not (row["id"] in _samples() and _is_sample(json.loads(row["payload"]))):
+            number = max(number, int(used.group(1)))
+    number += 1
+    while f"{series}-{number:03d}" in taken:
+        number += 1
+    conn.execute(
+        """
+        INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+        """,
+        (f"folio:{series}", str(number), utc_now()),
+    )
+    return f"{series}-{number:03d}"
+
+
 def create_budget(budget: Dict[str, Any]) -> Dict[str, Any]:
-    """Guarda un presupuesto nuevo. Si ya hay uno con ese id no lo reemplaza: lanza VersionConflict."""
+    """Guarda un presupuesto nuevo con un folio que no repite otro. Si ya hay uno con ese id no lo reemplaza: lanza
+    VersionConflict."""
     with get_conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
         existing = read_budget(conn, str(budget["id"])) if budget.get("id") else None
         if existing:
             raise VersionConflict(existing)
+        budget["code"] = _new_code(conn, budget)
         return write_budget(conn, budget)
 
 
@@ -810,13 +886,27 @@ def save_budget(budget: Dict[str, Any]) -> Dict[str, Any]:
         return write_budget(conn, budget)
 
 
+def _delete_budget(conn: sqlite3.Connection, budget_id: str) -> bool:
+    for table in ("budget_revisions", "quote_shares", "budget_audits"):
+        conn.execute(f"DELETE FROM {table} WHERE budget_id = ?", (budget_id,))
+    return conn.execute("DELETE FROM budgets WHERE id = ?", (budget_id,)).rowcount > 0
+
+
 def delete_budget(budget_id: str) -> bool:
     """Elimina el presupuesto con sus versiones congeladas, sus enlaces para clientes y sus revisiones de precios."""
     with get_conn() as conn:
-        for table in ("budget_revisions", "quote_shares", "budget_audits"):
-            conn.execute(f"DELETE FROM {table} WHERE budget_id = ?", (budget_id,))
-        cur = conn.execute("DELETE FROM budgets WHERE id = ?", (budget_id,))
-        return cur.rowcount > 0
+        return _delete_budget(conn, budget_id)
+
+
+def delete_samples() -> List[str]:
+    """Elimina los presupuestos de ejemplo que nadie ha hecho suyos y devuelve cuáles fueron."""
+    with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = conn.execute("SELECT payload, updated_at FROM budgets").fetchall()
+        ids = [b["id"] for b in map(_from_row, rows) if b.get("sample")]
+        for budget_id in ids:
+            _delete_budget(conn, budget_id)
+    return ids
 
 
 def list_catalog() -> List[Dict[str, Any]]:
@@ -831,6 +921,7 @@ def list_catalog() -> List[Dict[str, Any]]:
             "domain": r["domain"],
             "uom": r["uom"],
             "unitCost": r["unit_cost"],
+            "currency": r["currency"],
             "supplier": r["supplier"],
             "notes": r["notes"],
             "updatedAt": r["updated_at"],
@@ -839,11 +930,61 @@ def list_catalog() -> List[Dict[str, Any]]:
     ]
 
 
+def _currency_for(conn: sqlite3.Connection, table: str, row_id: str, sent: Any) -> str:
+    """La moneda que mandan; si no viene se conserva la guardada, y un registro sin moneda está en dólares."""
+    if sent:
+        return str(sent).strip().upper()
+    saved = conn.execute(f"SELECT currency FROM {table} WHERE id = ?", (row_id,)).fetchone()
+    return saved["currency"] if saved else "USD"
+
+
+def _sync_budgets(
+    conn: sqlite3.Connection, item: Dict[str, Any], rates: Dict[str, Any], author: Optional[Dict[str, str]]
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Lleva el insumo a los presupuestos que lo usan, con el costo en la moneda de cada uno.
+
+    Devuelve los que cambiaron y los que se quedaron igual porque falta un tipo de cambio."""
+    synced, pending = [], []
+    for row in conn.execute("SELECT id, payload, updated_at FROM budgets").fetchall():
+        b = json.loads(row["payload"])
+        uses = [
+            comp
+            for sec in b.get("sections", [])
+            for line in sec.get("items", [])
+            for comp in line.get("components") or []
+            if comp.get("catalogItemId") == item["id"]
+        ]
+        if not uses:
+            continue
+        currency = b.get("currency") or "USD"
+        cost = convert_cost(item["unitCost"], item["currency"], currency, rates)
+        if cost is None:
+            pending.append({"id": row["id"], "code": b.get("code") or "", "currency": currency})
+            continue
+        linked = {"unitCost": cost, "name": item["name"], "uom": item["uom"], "code": item["code"]}
+        if all(comp.get(k) == v for comp in uses for k, v in linked.items()):
+            continue
+        for comp in uses:
+            comp.update(linked)
+        b["updatedVia"] = "catalog"
+        if author:
+            b["updatedBy"], b["updatedByName"] = author.get("email", ""), author.get("name", "")
+        conn.execute(
+            "UPDATE budgets SET payload = ?, updated_at = ? WHERE id = ?", (json.dumps(b), item["updatedAt"], row["id"])
+        )
+        synced.append({"id": row["id"], "from": row["updated_at"], "to": item["updatedAt"], "unitCost": cost})
+    return synced, pending
+
+
 def save_catalog_item(
-    item: Dict[str, Any], sync_budgets: bool = False, author: Optional[Dict[str, str]] = None
+    item: Dict[str, Any],
+    sync_budgets: bool = False,
+    author: Optional[Dict[str, str]] = None,
+    rates: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Guarda el insumo. Con sync_budgets lleva su precio a los presupuestos que lo usan y devuelve en
-    ``syncedBudgets`` de qué versión a cuál pasó cada uno, para que la interfaz no lo confunda con otra persona."""
+    """Guarda el insumo. Con sync_budgets lleva su precio a los presupuestos que lo usan, convertido a la moneda de
+    cada uno, y devuelve en ``syncedBudgets`` de qué versión a cuál pasó cada uno, para que la interfaz no lo confunda
+    con otra persona. En ``pendingBudgets`` van los que no cambiaron porque falta un tipo de cambio."""
     now = utc_now()
     item_id = item.get("id") or f"res-{uuid.uuid4().hex[:8]}"
     unit_cost = float(item.get("unitCost", 0) or 0)
@@ -860,10 +1001,12 @@ def save_catalog_item(
         "updatedAt": now,
     }
     with get_conn() as conn:
+        saved["currency"] = _currency_for(conn, "catalog_resources", item_id, item.get("currency"))
         conn.execute(
             """
-            INSERT INTO catalog_resources (id, code, name, category, domain, uom, unit_cost, supplier, notes, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO catalog_resources
+                (id, code, name, category, domain, uom, unit_cost, currency, supplier, notes, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 code=excluded.code,
                 name=excluded.name,
@@ -871,6 +1014,7 @@ def save_catalog_item(
                 domain=excluded.domain,
                 uom=excluded.uom,
                 unit_cost=excluded.unit_cost,
+                currency=excluded.currency,
                 supplier=excluded.supplier,
                 notes=excluded.notes,
                 updated_at=excluded.updated_at
@@ -883,34 +1027,14 @@ def save_catalog_item(
                 saved["domain"],
                 saved["uom"],
                 saved["unitCost"],
+                saved["currency"],
                 saved["supplier"],
                 saved["notes"],
                 now,
             ),
         )
         if sync_budgets:
-            linked = {"unitCost": unit_cost, "name": saved["name"], "uom": saved["uom"], "code": saved["code"]}
-            synced = []
-            rows = conn.execute("SELECT id, payload, updated_at FROM budgets").fetchall()
-            for row in rows:
-                b = json.loads(row["payload"])
-                changed = False
-                for sec in b.get("sections", []):
-                    for line in sec.get("items", []):
-                        for comp in line.get("components") or []:
-                            if comp.get("catalogItemId") == item_id and any(comp.get(k) != v for k, v in linked.items()):
-                                comp.update(linked)
-                                changed = True
-                if changed:
-                    b["updatedVia"] = "catalog"
-                    if author:
-                        b["updatedBy"], b["updatedByName"] = author.get("email", ""), author.get("name", "")
-                    conn.execute(
-                        "UPDATE budgets SET payload = ?, updated_at = ? WHERE id = ?",
-                        (json.dumps(b), now, row["id"]),
-                    )
-                    synced.append({"id": row["id"], "from": row["updated_at"], "to": now})
-            saved["syncedBudgets"] = synced
+            saved["syncedBudgets"], saved["pendingBudgets"] = _sync_budgets(conn, saved, rates or {}, author)
     return saved
 
 
@@ -932,6 +1056,7 @@ def list_templates() -> List[Dict[str, Any]]:
             "uom": r["uom"],
             "description": r["description"],
             "components": json.loads(r["components_json"]),
+            "currency": r["currency"],
             "updatedAt": r["updated_at"],
         }
         for r in rows
@@ -952,10 +1077,11 @@ def save_template(tpl: Dict[str, Any]) -> Dict[str, Any]:
         "updatedAt": now,
     }
     with get_conn() as conn:
+        saved["currency"] = _currency_for(conn, "upa_templates", tpl_id, tpl.get("currency"))
         conn.execute(
             """
-            INSERT INTO upa_templates (id, code, name, domain, uom, description, components_json, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO upa_templates (id, code, name, domain, uom, description, components_json, currency, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 code=excluded.code,
                 name=excluded.name,
@@ -963,6 +1089,7 @@ def save_template(tpl: Dict[str, Any]) -> Dict[str, Any]:
                 uom=excluded.uom,
                 description=excluded.description,
                 components_json=excluded.components_json,
+                currency=excluded.currency,
                 updated_at=excluded.updated_at
             """,
             (
@@ -973,6 +1100,7 @@ def save_template(tpl: Dict[str, Any]) -> Dict[str, Any]:
                 saved["uom"],
                 saved["description"],
                 json.dumps(saved["components"]),
+                saved["currency"],
                 now,
             ),
         )

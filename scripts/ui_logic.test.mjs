@@ -4,10 +4,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as store from '../src/lib/budgetStore.ts';
 import { compareBudgets } from '../src/lib/compare.ts';
-import { formatDay, formatWhen } from '../src/lib/dates.ts';
-import { rateTo, summarizePortfolio } from '../src/lib/portfolio.ts';
+import * as money from '../src/lib/currency.ts';
+import { daysBetween, formatDay, formatWhen, localDay } from '../src/lib/dates.ts';
+import { summarizePortfolio } from '../src/lib/portfolio.ts';
 import { computeBudget } from '../src/lib/pricing.ts';
+import * as refs from '../src/lib/references.ts';
 import { createSession } from '../src/lib/session.ts';
+import { applyRows, chosenCurrencies, estimateCost, rowsFromItems } from '../src/lib/takeoff/apply.ts';
 
 const item = (id, extra = {}) => ({
   id, code: `P-${id}`, name: `Partida ${id}`, description: '', uom: 'm2', quantity: 2, itemType: 'upa', overrideRates: false,
@@ -82,8 +85,8 @@ test('un precio del catálogo llega a lo que no está guardado sin parecer un co
   let s = start(budget('a'), budget('b'), budget('c'));
   s = store.edit(s, { ...get(s, 'a'), title: 'Mío' });
   s = store.edit(s, { ...get(s, 'c'), title: 'Mío' });
-  const res = { id: 'res-1', unitCost: 150, name: 'Panel nuevo', uom: 'pza', code: 'M-1' };
-  const synced = [{ id: 'a', from: 'v1', to: 'v2' }, { id: 'b', from: 'v1', to: 'v2' }, { id: 'c', from: 'v1b', to: 'v2' }];
+  const res = { id: 'res-1', unitCost: 7.5, currency: 'USD', name: 'Panel nuevo', uom: 'pza', code: 'M-1' };
+  const synced = [['a', 'v1'], ['b', 'v1'], ['c', 'v1b']].map(([id, from]) => ({ id, from, to: 'v2', unitCost: 150 }));
   s = store.applyCatalogPrice(s, res, synced);
   assert.deepEqual([get(s, 'a').updatedAt, get(s, 'a').title], ['v2', 'Mío']);
   assert.equal(get(s, 'a').sections[0].items[1].components[0].unitCost, 150);
@@ -161,15 +164,113 @@ test('fechas', () => {
   assert.equal(formatDay('no es fecha'), '');
 });
 
-const FX = { base: 'MXN', rates: { USD: { rate: 20 }, EUR: { rate: 22 } } };
+test('la fecha de hoy es la de aquí aunque ya sea de noche', () => {
+  assert.equal(localDay(0, new Date(2026, 11, 22, 21, 2)), '2026-12-22');
+  assert.equal(localDay(0, new Date(2026, 11, 22, 0, 1)), '2026-12-22');
+  assert.equal(localDay(30, new Date(2026, 11, 22, 21, 2)), '2027-01-21');
+  assert.equal(daysBetween('2026-12-22', '2027-01-21'), 30);
+  assert.equal(daysBetween('', '2027-01-21') > 0, false);
+});
+
+const NOW = new Date(2026, 11, 22, 12, 0).getTime();
+const FX = {
+  base: 'MXN',
+  rates: { USD: { rate: 20, updatedAt: '2026-12-20T18:00:00Z' }, EUR: { rate: 22.1234, updatedAt: '2026-10-05T18:00:00Z' } },
+};
 
 test('convierte entre monedas y nunca supone 1 a 1', () => {
-  assert.equal(rateTo('MXN', 'USD', FX), 20);
-  assert.equal(rateTo('USD', 'MXN', FX), 1 / 20);
-  assert.equal(rateTo('USD', 'EUR', FX), 22 / 20);
-  assert.equal(rateTo('COP', 'COP', FX), 1);
-  assert.equal(rateTo('MXN', 'COP', FX), null);
-  assert.equal(rateTo('COP', 'MXN', FX), null);
+  assert.equal(money.convert(1, 'USD', 'MXN', FX), 20);
+  assert.equal(money.convert(1, 'MXN', 'USD', FX), 1 / 20);
+  assert.equal(money.convert(10, 'EUR', 'USD', FX), 221.234 / 20);
+  assert.equal(money.convert(3, 'COP', 'COP', FX), 3);
+  assert.equal(money.convert(1, 'COP', 'MXN', FX), null);
+  assert.equal(money.convert(1, 'MXN', 'COP', FX), null);
+  assert.throws(() => money.convertKnownCost(1, 'COP', 'MXN', FX), /tipo de cambio/);
+
+  assert.deepEqual(money.missingRates(['USD', 'USD'], money.NO_RATES), [], 'en la misma moneda no hace falta ninguno');
+  assert.deepEqual(money.missingRates(['USD', 'MXN', 'COP', 'COP'], FX), ['COP']);
+  assert.deepEqual(money.missingRates(['USD', 'EUR'], money.NO_RATES), ['USD', 'EUR']);
+});
+
+test('dice con qué tipo de cambio convirtió y si ya es viejo', () => {
+  assert.equal(money.describeConversion('MXN', 'MXN', FX, NOW), '');
+  assert.equal(money.describeConversion('USD', 'MXN', FX, NOW), 'Convertido de USD a MXN: 1 USD = $20.00.');
+  assert.equal(money.describeConversion('MXN', 'EUR', FX, NOW), 'Convertido de MXN a EUR: 1 EUR = $22.1234 (del 5 oct 2026).');
+});
+
+const PANEL = item('1').components;
+
+test('lo que se inserta llega en la moneda del presupuesto', () => {
+  const tpl = { id: 't', code: 'PLT-1', name: 'Muro', uom: 'm2', description: '', currency: 'USD', components: PANEL };
+  const fromTemplate = refs.itemFromTemplate(tpl, 'MXN', FX);
+  assert.deepEqual([fromTemplate.itemType, fromTemplate.components[0].unitCost], ['upa', 2000]);
+  assert.notEqual(fromTemplate.components[0].id, PANEL[0].id);
+  assert.equal(refs.itemFromTemplate({ ...tpl, currency: undefined }, 'MXN', FX).components[0].unitCost, 2000, 'sin moneda son dólares');
+
+  const match = { code: '', name: 'Barra', description: '', uom: 'pza', sourceLabel: 'Obra', currency: 'MXN', unitCost: 0, unitPrice: 28500, components: [] };
+  const simple = refs.itemFromMatch(match, 'USD', FX);
+  assert.deepEqual([simple.itemType, simple.simpleUnitCost, simple.components], ['simple', 1425, []]);
+  assert.equal(refs.itemFromMatch(match, 'MXN', money.NO_RATES).simpleUnitCost, 28500);
+  assert.deepEqual(Object.keys(refs.costsFrom({ ...match, components: PANEL }, 'USD', FX)), ['itemType', 'components']);
+
+  const res = { id: 'r', code: 'T-1', name: 'Tornillo', category: 'material', uom: 'pza', unitCost: 0.85, currency: 'MXN' };
+  const comp = refs.componentFromCatalog(res, 'USD', FX);
+  assert.deepEqual([comp.unitCost, comp.catalogItemId, comp.wastePct], [0.0425, 'r', 5]);
+
+  const two = budget('a', { sections: [{ id: 's1', title: 'A', items: [] }, { id: 's2', title: 'B', items: [] }] });
+  const places = (b) => b.sections.map((s) => s.items.length);
+  assert.deepEqual(places(refs.addItem(two, simple, 's2')), [0, 1]);
+  assert.deepEqual(places(refs.addItem(two, simple, 'ya no existe')), [1, 0]);
+  assert.deepEqual(places(refs.addItem({ ...two, sections: [] }, simple)), [1]);
+});
+
+test('cambiar de moneda convierte todos los importes', () => {
+  const pesos = budget('a', {
+    discountType: 'fixed', discountValue: 500, marketAvgPerM2: 9000, marketProjectMax: 200000, priceRounding: 50,
+    sections: [{ id: 's1', title: 'Muros', items: [item('1'), item('2', { itemType: 'simple', simpleUnitCost: 640, components: [] })] }],
+  });
+  const dollars = money.convertBudget(pesos, 'USD', FX);
+  assert.deepEqual([dollars.currency, dollars.discountValue, dollars.marketAvgPerM2, dollars.marketProjectMax], ['USD', 25, 450, 10000]);
+  const [upa, simple] = dollars.sections[0].items;
+  assert.deepEqual([upa.components[0].unitCost, upa.simpleUnitCost, simple.simpleUnitCost], [5, undefined, 32]);
+  assert.equal('marketMinPerM2' in dollars, false);
+  assert.equal(dollars.priceRounding, 1, '50 pesos son 2.50 dólares: no se redondea a 50 dólares');
+  assert.equal(money.convertBudget({ ...dollars, priceRounding: 10 }, 'MXN', FX).priceRounding, 10);
+  const total = (b) => computeBudget(b).summary.grandTotal;
+  assert.ok(Math.abs(total(dollars) * 20 - total(pesos)) < 0.2, 'solo cambia el redondeo a centavos');
+
+  const percent = budget('a', { discountType: 'percent', discountValue: 10 });
+  assert.equal(money.convertBudget(percent, 'USD', FX).discountValue, 10);
+  assert.throws(() => money.convertBudget(percent, 'COP', FX), /tipo de cambio/);
+});
+
+test('un presupuesto sin importes cambia de moneda sin preguntar', () => {
+  const empty = budget('a', { sections: [{ id: 's1', title: 'A', items: [item('1', { components: [], simpleUnitCost: 0 })] }] });
+  assert.equal(money.hasPrices(empty), false);
+  assert.equal(money.hasPrices({ ...empty, discountType: 'percent', discountValue: 10 }), false);
+  assert.equal(money.hasPrices({ ...empty, discountType: 'fixed', discountValue: 10 }), true);
+  assert.equal(money.hasPrices({ ...empty, marketAvgPerM2: 9000 }), true);
+  assert.equal(money.hasPrices(budget('a')), true);
+});
+
+test('lo que sale de un plano se convierte según la moneda de cada precio elegido', () => {
+  const candidate = (currency, unitCost, components = []) => ({ name: `En ${currency}`, sourceLabel: 'Obra', code: '', uom: 'm2', currency, unitCost, unitPrice: 0, components });
+  const found = (concept, extra) => ({ concept, section: 'Muros', uom: 'm2', quantity: 10, confidence: 'alta', suggestedIndex: 0, ...extra });
+  const rows = rowsFromItems([
+    found('Muro', { candidates: [candidate('USD', 30)] }),
+    found('Plafón', { candidates: [candidate('MXN', 400, PANEL)] }),
+    found('Sin precio', { candidates: [] }),
+    found('Descartada', { candidates: [candidate('COP', 9)], selected: false }),
+  ], 'x');
+  assert.deepEqual(chosenCurrencies(rows), ['USD', 'MXN']);
+  assert.equal(estimateCost(rows, 'MXN', FX), 10 * 600 + 10 * 400);
+  assert.equal(estimateCost(rows, 'MXN', money.NO_RATES), null);
+
+  const next = applyRows(budget('a'), rows, { target: 'auto', fx: FX });
+  const added = next.sections[0].items.slice(2);
+  assert.deepEqual(added.map((it) => [it.name, it.itemType, it.simpleUnitCost]), [['Muro', 'simple', 600], ['Plafón', 'upa', 0], ['Sin precio', 'simple', 0]]);
+  assert.equal(added[1].components[0].unitCost, 100);
+  assert.throws(() => applyRows(budget('a'), rows, { target: 'auto', fx: money.NO_RATES }), /tipo de cambio/);
 });
 
 test('la cartera suma en una moneda, sin rechazados, y deja fuera lo que no puede convertir', () => {

@@ -1,6 +1,7 @@
-"""Tipos de cambio de la cartera: cuántos pesos (MXN) vale una unidad de cada moneda.
+"""Tipos de cambio: cuántos pesos (MXN) vale una unidad de cada moneda.
 
-Los captura una persona; ARCA no inventa ni supone ninguno. Cada moneda guarda cuándo y quién la actualizó por última
+Los captura una persona; ARCA no inventa ni supone ninguno. Con ellos suma la cartera y convierte los precios que
+entran a un presupuesto en otra moneda. Cada moneda guarda cuándo y quién la actualizó por última
 vez, para que se note si alguna está vieja.
 """
 
@@ -11,8 +12,8 @@ import re
 from typing import Any, Dict
 
 import db
+from pricing import BASE_CURRENCY as BASE
 
-BASE = "MXN"
 SETTING = "fx_rates"
 _CODE = re.compile(r"^[A-Z]{3}$")
 

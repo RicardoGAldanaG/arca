@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import gemini
 import materials
 import rag
-from ingest import normalize_uom
+from ingest import normalize_uom, same_uom
 
 MAX_MEDIA_BYTES = 7 * 1024 * 1024  # el archivo viaja en base64 dentro de un cuerpo JSON de máximo 10 MB
 MAX_SUMMARY_CHARS = 200_000
@@ -62,8 +62,6 @@ DOMAIN_LABELS = {
     "services": "Servicios / diseño de interiores",
     "general": "General",
 }
-# Unidades que se consideran la misma al sugerir precios.
-_UOM_GROUPS = ({"m", "ml"}, {"pza", "unidad"})
 
 SYSTEM_PROMPT = """Eres el asistente de cuantificación de ARCA, una app de presupuestos de obra, interiorismo y fabricación de muebles en México.
 Tu trabajo: leer planos, fotos, renders, croquis o resúmenes de modelos 3D y convertirlos en cantidades de obra (generadores) listas para presupuestar.
@@ -382,11 +380,6 @@ def normalize_items(raw_items: Any) -> List[Dict[str, Any]]:
             }
         )
     return items
-
-
-def same_uom(a: str, b: str) -> bool:
-    ua, ub = _uom(a), _uom(b)
-    return ua == ub or any(ua in g and ub in g for g in _UOM_GROUPS)
 
 
 def _result(

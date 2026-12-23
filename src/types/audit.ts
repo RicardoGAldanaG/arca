@@ -20,7 +20,10 @@ export interface Finding {
   items: FindingItem[];
 }
 
+/** Costo del catálogo, ya en la moneda del presupuesto. */
 export interface CatalogFix {
+  /** Hallazgo que corrige. */
+  kind: string;
   itemId: string;
   componentId: string;
   unitCost: number;

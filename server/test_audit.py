@@ -109,6 +109,8 @@ class CheckTests(unittest.TestCase):
             {"id": "e", "uom": "hoja", "unitCost": 100, "updatedAt": recent},
             {"id": "f", "uom": "hoja", "unitCost": 30, "updatedAt": recent},
         ]
+        for res in catalog:
+            res["currency"] = "MXN"
         result = review(budget(upa("i1", "Muro", [
             comp("Panel", 100, qty=2, wastePct=10, catalogItemId="a"),
             comp("Tornillo", 100, catalogItemId="b"),
@@ -124,13 +126,44 @@ class CheckTests(unittest.TestCase):
         self.assertEqual([r["amount"] for r in found["catalog_price"]["items"]], ["+$440.00", "+$300.00"])
         self.assertIn("«Panel»: aquí $100.00, en el catálogo $120.00", found["catalog_price"]["items"][0]["note"])
         self.assertEqual(result["catalogFixes"], [
-            {"itemId": "i1", "componentId": "c-Panel", "unitCost": 120.0},
-            {"itemId": "i1", "componentId": "c-Esquinero", "unitCost": 30.0},
+            {"kind": "catalog_price", "itemId": "i1", "componentId": "c-Panel", "unitCost": 120.0},
+            {"kind": "catalog_price", "itemId": "i1", "componentId": "c-Esquinero", "unitCost": 30.0},
         ])
         self.assertIn("por hoja y en el catálogo es por caja", found["catalog_uom"]["items"][0]["note"])
-        self.assertIn("«Poste»: aquí 100, en el catálogo 5", found["catalog_currency"]["items"][0]["note"])
+        self.assertIn("«Poste»: aquí $100.00, en el catálogo $5.00", found["catalog_far"]["items"][0]["note"])
         self.assertEqual([r["note"] for r in found["stale"]["items"]], ["«Canal» es del 5 mar 2026."])
         self.assertNotIn("input_zero", found)
+
+    def test_catalog_in_another_currency(self):
+        catalog = [
+            {"id": "a", "uom": "hoja", "unitCost": 10, "currency": "USD"},
+            {"id": "b", "uom": "hoja", "unitCost": 10, "currency": "USD"},
+            {"id": "c", "uom": "hoja", "unitCost": 10, "currency": "USD"},
+            {"id": "d", "uom": "hoja", "unitCost": 10},  # sin moneda: dólares, como se guardaba antes
+            {"id": "e", "uom": "hoja", "unitCost": 90, "currency": "USD"},
+        ]
+        b = budget(upa("i1", "Muro", [
+            comp("Panel", 185, catalogItemId="a"),      # a 18.00 son 180: es lo que se movió el tipo de cambio
+            comp("Poste", 10, catalogItemId="b"),       # entró con el mismo número, sin convertir
+            comp("Canal", 150, catalogItemId="c"),      # 30 menos
+            comp("Cinta", 180, catalogItemId="d"),
+            comp("Esquinero", 20, catalogItemId="e"),   # 1,620 contra 20: algo más pasa
+        ]))
+        result = review(b, catalog=catalog, rates={"USD": {"rate": 18}})
+        found = by_kind(result)
+        self.assertEqual([r["note"] for r in found["unconverted"]["items"]], ["«Poste»: aquí $10.00, en el catálogo USD 10.00 ($180.00)."])
+        self.assertEqual(found["unconverted"]["impact"], "$1,700.00 más de costo")
+        self.assertEqual([r["note"] for r in found["catalog_price"]["items"]], ["«Canal»: aquí $150.00, en el catálogo USD 10.00 ($180.00)."])
+        self.assertEqual([(r["note"], r["amount"]) for r in found["catalog_far"]["items"]], [("«Esquinero»: aquí $20.00, en el catálogo USD 90.00 ($1,620.00).", "")])
+        self.assertEqual([(f["kind"], f["componentId"], f["unitCost"]) for f in result["catalogFixes"]],
+                         [("unconverted", "c-Poste", 180.0), ("catalog_price", "c-Canal", 180.0)])
+
+        # Sin tipo de cambio no se compara ni se propone nada: solo se dice qué falta.
+        result = review(b, catalog=catalog)
+        self.assertEqual(result["catalogFixes"], [])
+        found = by_kind(result)
+        self.assertEqual(len(found["catalog_rate"]["items"]), 5)
+        self.assertFalse({"unconverted", "catalog_price", "catalog_far"} & found.keys())
 
     def test_repeated_items(self):
         twice = budget(line("i1", "Muro de Tablaroca"), line("i2", "muro de tablaroca "), line("i3", "Zoclo"))

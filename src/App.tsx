@@ -21,15 +21,20 @@ import { ConflictDialog } from './components/ConflictDialog';
 import { HistoricalMemory } from './components/HistoricalMemory';
 import { Portfolio } from './components/Portfolio';
 import { QuotePreview, type QuoteTab } from './components/QuotePreview';
+import { RatePrompt } from './components/RatePrompt';
 import { RevisionsModal } from './components/RevisionsModal';
 import { ShareModal } from './components/ShareModal';
 import { TemplatesManager } from './components/TemplatesManager';
 import { UnitConverter } from './components/UnitConverter';
 import { UserMenu } from './components/UserMenu';
-import { api } from './lib/api';
+import { PREVIEW_MODE, api } from './lib/api';
+import { currencyOf, describeConversion } from './lib/currency';
+import { daysBetween, localDay } from './lib/dates';
 import { computeBudget, formatMoney, uid } from './lib/pricing';
+import { addItem, itemFromMatch, itemFromTemplate } from './lib/references';
 import { useBudgets } from './lib/useBudgets';
 import { useCompany } from './lib/useCompany';
+import { useRates } from './lib/useRates';
 import type {
   Budget,
   CatalogResource,
@@ -42,6 +47,7 @@ import type {
 } from './types/budget';
 import type { CatalogFix } from './types/audit';
 import type { AuthUser } from './types/auth';
+import type { FxRates } from './types/revisions';
 
 const THEME_KEY = 'arca_theme';
 
@@ -70,6 +76,12 @@ function applyCatalogPrices(b: Budget, fixes: CatalogFix[]): Budget {
 }
 
 const messageOf = (err: unknown) => (err instanceof Error && err.message ? err.message : 'No se pudo completar.');
+
+/** Días de vigencia con los que nace un presupuesto. */
+const VALID_DAYS = 30;
+
+const usesResource = (b: Budget, id: string) =>
+  b.sections.some((sec) => sec.items.some((it) => (it.components || []).some((c) => c.catalogItemId === id)));
 
 /** El mismo contenido con identificadores nuevos, para guardarlo como otro presupuesto. */
 function copyOf(b: Budget, changes: Partial<Budget>): Budget {
@@ -147,6 +159,8 @@ export function App({ user = null, onLogout }: AppProps = {}) {
   const { company, sampleCompany, updateCompany, refreshCompany } = useCompany(showToast);
   const store = useBudgets({ notify: showToast, activeId: activeBudgetId, me: user?.email });
   const { budgets, dirty, remote, saving, conflictId, setConflictId, load: loadBudgets } = store;
+  const rates = useRates();
+  const { refresh: loadRates } = rates;
 
   /** Carga inicial y reintento: mientras tanto se ve «Cargando». Lo demás se actualiza sin quitar la pantalla. */
   const loadAll = useCallback(async () => {
@@ -166,7 +180,8 @@ export function App({ user = null, onLogout }: AppProps = {}) {
 
   useEffect(() => {
     loadAll();
-  }, [loadAll]);
+    loadRates();
+  }, [loadAll, loadRates]);
 
   // Cerrar o recargar la página con cambios sin guardar pide confirmación. En la vista previa no hay nada que guardar.
   const unsaved = !user?.readOnly && Object.values(dirty).some(Boolean);
@@ -198,8 +213,6 @@ export function App({ user = null, onLogout }: AppProps = {}) {
     [budgets, activeBudgetId]
   );
 
-  const handleBudgetChange = store.edit;
-
   const handleSaveActiveBudget = async () => {
     if (activeBudget && (await store.save(activeBudget))) showToast('Presupuesto y análisis APU guardados.');
   };
@@ -213,11 +226,9 @@ export function App({ user = null, onLogout }: AppProps = {}) {
   };
 
   const createNewBudget = async () => {
-    const today = new Date().toISOString().slice(0, 10);
-    const valid = new Date(Date.now() + 30 * 86400_000).toISOString().slice(0, 10);
     const draft: Budget = {
       id: '',
-      code: `COT-${new Date().getFullYear()}-${String(budgets.length + 1).padStart(3, '0')}`,
+      code: 'COT', // el servidor le pone el número que sigue
       title: 'Nuevo Presupuesto y Cotización',
       domain: 'general',
       status: 'draft',
@@ -225,9 +236,9 @@ export function App({ user = null, onLogout }: AppProps = {}) {
       clientCompany: '',
       clientEmail: '',
       clientAddress: '',
-      currency: 'USD',
-      issueDate: today,
-      validUntil: valid,
+      currency: 'MXN',
+      issueDate: localDay(),
+      validUntil: localDay(VALID_DAYS),
       pricingMode: 'markup',
       overheadPct: 12,
       contingencyPct: 3,
@@ -252,8 +263,16 @@ export function App({ user = null, onLogout }: AppProps = {}) {
 
   const duplicateActiveBudget = async () => {
     if (!activeBudget) return;
-    const { code, title } = activeBudget;
-    const copy = copyOf(activeBudget, { code: `${code}-REV`, title: `${title} (Copia)`, status: 'draft' });
+    const { code, title, issueDate, validUntil } = activeBudget;
+    // Es una cotización nueva: empieza hoy y vale los mismos días que la original.
+    const days = daysBetween(issueDate, validUntil);
+    const copy = copyOf(activeBudget, {
+      code: `${code}-REV`,
+      title: `${title} (Copia)`,
+      status: 'draft',
+      issueDate: localDay(),
+      validUntil: localDay(days > 0 ? days : VALID_DAYS),
+    });
     await openNewBudget(copy, 'Presupuesto duplicado.').catch((err) => showToast(messageOf(err)));
   };
 
@@ -262,6 +281,18 @@ export function App({ user = null, onLogout }: AppProps = {}) {
       await api.deleteBudget(id);
       store.remove(id);
       showToast('Presupuesto eliminado.');
+    } catch (err) {
+      showToast(messageOf(err));
+    }
+  };
+
+  const samples = budgets.filter((b) => b.sample);
+  const removeSamples = async () => {
+    const list = samples.map((b) => `• ${b.title}`).join('\n');
+    if (!window.confirm(`Se eliminan los presupuestos de ejemplo y no se puede deshacer:\n\n${list}\n\n¿Continuar?`)) return;
+    try {
+      for (const id of await api.deleteSamples()) store.remove(id);
+      showToast('Listo. Solo quedan tus presupuestos.');
     } catch (err) {
       showToast(messageOf(err));
     }
@@ -313,39 +344,37 @@ export function App({ user = null, onLogout }: AppProps = {}) {
       domain: activeBudget?.domain || 'general',
       uom: item.uom || 'unidad',
       description: item.description || '',
+      currency: activeBudget ? currencyOf(activeBudget) : 'MXN',
       components: (item.components || []).map((c) => ({ ...c, id: uid('comp') })),
     });
     setTemplates((prev) => [saved, ...prev]);
     showToast(`Plantilla "${saved.name}" guardada en Plantillas APU.`);
   };
 
-  const handleInsertTemplate = (tpl: UpaTemplate) => {
+  /** Agrega al presupuesto abierto una partida que viene de otro lado, con sus costos en la moneda del presupuesto. */
+  const insertItem = async (
+    source: { name: string; currency: string },
+    build: (currency: string, fx: FxRates) => LineItem,
+    sectionId?: string
+  ) => {
     if (!activeBudget) return;
-    const newItem: LineItem = {
-      id: uid('item'),
-      code: tpl.code,
-      name: tpl.name,
-      description: tpl.description,
-      uom: tpl.uom,
-      quantity: 1,
-      itemType: 'upa',
-      overrideRates: false,
-      components: tpl.components.map((c) => ({ ...c, id: uid('comp') })),
-    };
-    const sections =
-      activeBudget.sections.length > 0
-        ? activeBudget.sections.map((sec, idx) =>
-            idx === 0 ? { ...sec, items: [...sec.items, newItem] } : sec
-          )
-        : [{ id: uid('sec'), title: '01. Alcance General', items: [newItem] }];
-    handleBudgetChange({ ...activeBudget, sections });
+    const { id, code } = activeBudget;
+    const [from, to] = [currencyOf(source), currencyOf(activeBudget)];
+    const fx = await rates.ready(from, to);
+    if (!fx) return;
+    const item = build(to, fx);
+    store.edit(id, (b) => addItem(b, item, sectionId));
     setView('budgets');
-    showToast(`"${tpl.name}" insertado en ${activeBudget.code}.`);
+    showToast(`"${source.name}" insertado en ${code}. ${describeConversion(from, to, fx)}`.trim());
   };
 
+  const handleInsertTemplate = (tpl: UpaTemplate, sectionId?: string) =>
+    insertItem(tpl, (currency, fx) => itemFromTemplate(tpl, currency, fx), sectionId);
+
+  const handleInsertMemoryMatch = (match: MemoryMatch, sectionId?: string) =>
+    insertItem(match, (currency, fx) => itemFromMatch(match, currency, fx), sectionId);
+
   const handleImportDocAsBudget = async (doc: ExtractedDoc) => {
-    const today = new Date().toISOString().slice(0, 10);
-    const valid = new Date(Date.now() + 30 * 86400_000).toISOString().slice(0, 10);
     const sectionsMap = new Map<string, LineItem[]>();
     for (const it of doc.items) {
       const secTitle = it.sectionTitle || '01. Partidas Importadas';
@@ -369,7 +398,7 @@ export function App({ user = null, onLogout }: AppProps = {}) {
 
     const draft: Budget = {
       id: '',
-      code: `IMP-${new Date().getFullYear()}-${String(budgets.length + 1).padStart(3, '0')}`,
+      code: 'IMP',
       title: doc.title || 'Presupuesto importado',
       domain: doc.domain || 'construction',
       status: 'draft',
@@ -377,9 +406,9 @@ export function App({ user = null, onLogout }: AppProps = {}) {
       clientCompany: doc.client || '',
       clientEmail: '',
       clientAddress: '',
-      currency: doc.currency || 'USD',
-      issueDate: today,
-      validUntil: valid,
+      currency: doc.currency || 'MXN',
+      issueDate: localDay(),
+      validUntil: localDay(VALID_DAYS),
       surfaceM2: doc.surfaceM2 ?? undefined,
       pricingMode: 'markup',
       overheadPct: 0,
@@ -402,33 +431,6 @@ export function App({ user = null, onLogout }: AppProps = {}) {
     await openNewBudget(draft, 'Presupuesto importado.');
   };
 
-  const handleInsertMemoryMatch = (match: MemoryMatch) => {
-    if (!activeBudget) return;
-    const hasComps = match.components && match.components.length > 0;
-    const newItem: LineItem = {
-      id: uid('item'),
-      code: match.code || 'RAG',
-      name: match.name,
-      description: match.description || '',
-      internalNote: `Referencia: ${match.sourceLabel}`,
-      uom: match.uom || 'unidad',
-      quantity: 1,
-      itemType: hasComps ? 'upa' : 'simple',
-      simpleUnitCost: hasComps ? 0 : (match.unitCost > 0 ? match.unitCost : match.unitPrice),
-      overrideRates: false,
-      components: hasComps ? match.components.map((c) => ({ ...c, id: uid('comp') })) : [],
-    };
-    const sections =
-      activeBudget.sections.length > 0
-        ? activeBudget.sections.map((sec, idx) =>
-            idx === 0 ? { ...sec, items: [...sec.items, newItem] } : sec
-          )
-        : [{ id: uid('sec'), title: '01. Alcance General', items: [newItem] }];
-    handleBudgetChange({ ...activeBudget, sections });
-    setView('budgets');
-    showToast(`"${match.name}" insertado en ${activeBudget.code}.`);
-  };
-
   const handleExtractCatalogFromDoc = async (doc: ExtractedDoc): Promise<number> => {
     const seen = new Set<string>();
     let count = 0;
@@ -444,6 +446,7 @@ export function App({ user = null, onLogout }: AppProps = {}) {
           domain: doc.domain || 'construction',
           uom: comp.uom || 'unidad',
           unitCost: comp.unitCost || 0,
+          currency: doc.currency,
           supplier: doc.title,
           notes: `Extraído de ${doc.filename}`,
         });
@@ -452,6 +455,23 @@ export function App({ user = null, onLogout }: AppProps = {}) {
     }
     setCatalog(await api.listCatalog());
     return count;
+  };
+
+  /** Null si para llevar el precio a los presupuestos falta un tipo de cambio y se dejó para después: no se guarda nada. */
+  const saveCatalogItem = async (item: Partial<CatalogResource> & { syncBudgets?: boolean }) => {
+    const { id } = item;
+    if (id && item.syncBudgets) {
+      const using = budgets.filter((b) => usesResource(b, id));
+      if (!(await rates.ready(currencyOf(item), ...using.map(currencyOf)))) return null;
+    }
+    const saved = await api.saveCatalogItem(item);
+    const synced = saved.syncedBudgets ?? [];
+    if (synced.length) {
+      store.applyCatalogPrice(saved, synced);
+      await loadBudgets();
+    }
+    setCatalog(await api.listCatalog());
+    return { synced: synced.length, pending: saved.pendingBudgets ?? [] };
   };
 
   const openDialog = (kind: BudgetDialog) => {
@@ -496,7 +516,7 @@ export function App({ user = null, onLogout }: AppProps = {}) {
             setDialog(null);
             setItemToOpen(item);
           }}
-          onUseCatalogPrices={(fixes) => store.edit(applyCatalogPrices(openBudget, fixes))}
+          onUseCatalogPrices={(fixes) => store.edit(openBudget.id, (b) => applyCatalogPrices(b, fixes))}
         />
       ) : dialogProps && dialog?.kind === 'share' ? (
         <ShareModal
@@ -509,6 +529,8 @@ export function App({ user = null, onLogout }: AppProps = {}) {
           }}
         />
       ) : null}
+
+      {rates.question && <RatePrompt key={rates.question.missing.join()} {...rates.question} />}
 
       {toast && (
         <div
@@ -678,7 +700,10 @@ export function App({ user = null, onLogout }: AppProps = {}) {
           <UnitConverter />
         ) : view === 'portfolio' ? (
           <Portfolio
-            budgets={budgets}
+            budgets={budgets.filter((b) => !b.sample)}
+            rates={rates}
+            samples={samples.length}
+            onRemoveSamples={removeSamples}
             onOpen={(id) => {
               setActiveBudgetId(id);
               setView('budgets');
@@ -687,6 +712,7 @@ export function App({ user = null, onLogout }: AppProps = {}) {
         ) : view === 'memory' ? (
           <HistoricalMemory
             activeBudget={activeBudget}
+            rates={rates}
             onImportAsBudget={handleImportDocAsBudget}
             onInsertMatchIntoBudget={handleInsertMemoryMatch}
             onExtractCatalogFromDoc={handleExtractCatalogFromDoc}
@@ -694,22 +720,13 @@ export function App({ user = null, onLogout }: AppProps = {}) {
         ) : view === 'catalog' ? (
           <CatalogManager
             items={catalog}
-            onSave={async (item) => {
-              const saved = await api.saveCatalogItem(item);
-              const synced = saved.syncedBudgets ?? [];
-              if (synced.length) {
-                store.applyCatalogPrice(saved, synced);
-                await loadBudgets();
-              }
-              setCatalog(await api.listCatalog());
-              return synced.length;
-            }}
+            onSave={saveCatalogItem}
             onDelete={async (id) => {
               await api.deleteCatalogItem(id);
               setCatalog((prev) => prev.filter((x) => x.id !== id));
             }}
-            onImportCsv={async (csv) => {
-              const res = await api.importCatalogCsv(csv);
+            onImportCsv={async (csv, currency) => {
+              const res = await api.importCatalogCsv(csv, currency);
               setCatalog(await api.listCatalog());
               return res.count;
             }}
@@ -718,6 +735,7 @@ export function App({ user = null, onLogout }: AppProps = {}) {
           <TemplatesManager
             templates={templates}
             activeBudget={activeBudget}
+            fx={rates.fx}
             onInsertTemplate={handleInsertTemplate}
             onDeleteTemplate={async (id) => {
               await api.deleteTemplate(id);
@@ -731,7 +749,10 @@ export function App({ user = null, onLogout }: AppProps = {}) {
               <div className="mb-4 flex items-end justify-between gap-3 px-1">
                 <div>
                   <h2 className="text-xl font-bold tracking-tight">Proyectos</h2>
-                  <p className="text-xs text-slate-500">{budgets.length} cotizaciones</p>
+                  <p className="text-xs text-slate-500">
+                    {budgets.length === 1 ? '1 cotización' : `${budgets.length} cotizaciones`}
+                    {samples.length > 0 && `, ${samples.length} de ejemplo`}
+                  </p>
                 </div>
                 <button type="button" onClick={createNewBudget} className="btn btn-soft btn-sm">
                   <Plus className="h-3.5 w-3.5" />
@@ -769,7 +790,7 @@ export function App({ user = null, onLogout }: AppProps = {}) {
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="chip bg-slate-100 text-slate-600">
-                          {DOMAIN_LABELS[b.domain] || b.domain}
+                          {b.sample ? 'Ejemplo' : DOMAIN_LABELS[b.domain] || b.domain}
                         </span>
                         <div className="flex items-center gap-1">
                           {b.id in remote ? (
@@ -823,6 +844,12 @@ export function App({ user = null, onLogout }: AppProps = {}) {
                   </div>
                 )}
               </div>
+              {samples.length > 0 && !PREVIEW_MODE && (
+                <button type="button" onClick={removeSamples} className="btn btn-ghost btn-sm mt-3">
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Quitar los de ejemplo
+                </button>
+              )}
             </aside>
 
             {/* Área principal de Presupuesto y APU */}
@@ -850,7 +877,12 @@ export function App({ user = null, onLogout }: AppProps = {}) {
                   templates={templates}
                   saving={saving}
                   dirty={Boolean(dirty[activeBudget.id])}
-                  onChange={handleBudgetChange}
+                  repeatedCode={budgets.some((b) => b.id !== activeBudget.id && b.code.trim() === activeBudget.code.trim())}
+                  rates={rates}
+                  notify={showToast}
+                  onChange={(change) => store.edit(activeBudget.id, change)}
+                  onInsertTemplate={handleInsertTemplate}
+                  onInsertMatch={handleInsertMemoryMatch}
                   onSave={handleSaveActiveBudget}
                   onOpenPreview={(tab) => setPreview({ budgetId: activeBudget.id, tab })}
                   onOpenDialog={openDialog}

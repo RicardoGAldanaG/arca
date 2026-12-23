@@ -1,5 +1,8 @@
+import { localDay } from './dates';
+import { createSession } from './session';
 import type {
   Budget,
+  CatalogPending,
   CatalogResource,
   CatalogSync,
   CompanyProfile,
@@ -13,7 +16,6 @@ import type { AuditResult, OpinionResponse } from '../types/audit';
 import type { AccessEntry, AuthConfig, AuthUser, UserRole } from '../types/auth';
 import type { ClientQuote, FxRates, QuoteShare, Revision, RevisionDetail, ShareDays } from '../types/revisions';
 import type { TakeoffConfig, TakeoffRequest, TakeoffResult } from '../types/takeoff';
-import { createSession } from './session';
 
 /**
  * Vista previa de AI Studio: ahí no corre el servidor de ARCA (Python), así que la interfaz consulta
@@ -212,6 +214,11 @@ export const api = {
     await request(`/budgets/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
 
+  /** Quita los presupuestos de ejemplo y dice cuáles eran. */
+  async deleteSamples(): Promise<string[]> {
+    return (await request<{ deleted: string[] }>('/samples', { method: 'DELETE' })).deleted;
+  },
+
   // En estas acciones `baseVersion` es el updatedAt de lo que se ve en pantalla: si ya cambió, el servidor avisa.
 
   async listRevisions(budgetId: string): Promise<Revision[]> {
@@ -288,9 +295,7 @@ export const api = {
 
   /** Revisa el presupuesto tal como está en pantalla, sin guardarlo. */
   async auditBudget(budget: Budget): Promise<AuditResult> {
-    const now = new Date();
-    const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
-    return request<AuditResult>('/audit', { method: 'POST', body: JSON.stringify({ budget, today }) });
+    return request<AuditResult>('/audit', { method: 'POST', body: JSON.stringify({ budget, today: localDay() }) });
   },
 
   async aiOpinion(budgetId: string): Promise<OpinionResponse> {
@@ -327,10 +332,13 @@ export const api = {
     return data.items;
   },
 
-  /** Con syncBudgets también cambia el precio en los presupuestos que usan el insumo y dice cuáles fueron. */
+  /**
+   * Con syncBudgets también cambia el precio en los presupuestos que usan el insumo, en la moneda de cada uno, y dice
+   * cuáles fueron y a cuáles no se pudo llevar.
+   */
   async saveCatalogItem(
     item: Partial<CatalogResource> & { syncBudgets?: boolean }
-  ): Promise<CatalogResource & { syncedBudgets?: CatalogSync[] }> {
+  ): Promise<CatalogResource & { syncedBudgets?: CatalogSync[]; pendingBudgets?: CatalogPending[] }> {
     if (!item.id) {
       return request('/catalog', {
         method: 'POST',
@@ -347,10 +355,11 @@ export const api = {
     await request(`/catalog/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
 
-  async importCatalogCsv(csv: string): Promise<{ imported: CatalogResource[]; count: number }> {
+  /** `currency` es la de los renglones que no la dicen. */
+  async importCatalogCsv(csv: string, currency: string): Promise<{ imported: CatalogResource[]; count: number }> {
     return request('/catalog/import-csv', {
       method: 'POST',
-      body: JSON.stringify({ csv }),
+      body: JSON.stringify({ csv, currency }),
     });
   },
 
@@ -424,10 +433,11 @@ export const api = {
     await request(`/memory/docs/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
 
-  async searchMemory(query: string, uom = '', limit = 20): Promise<MemorySearchResponse> {
+  /** `currency` es la moneda del rango de precios; cada resultado conserva la suya. */
+  async searchMemory(query: string, uom: string, limit: number, currency: string): Promise<MemorySearchResponse> {
     return request<MemorySearchResponse>('/memory/search', {
       method: 'POST',
-      body: JSON.stringify({ query, uom, limit }),
+      body: JSON.stringify({ query, uom, limit, currency }),
     });
   },
 

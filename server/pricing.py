@@ -3,7 +3,10 @@
 from __future__ import annotations
 import math
 import sys
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
+
+#: Los tipos de cambio se capturan en esta moneda: cuántos pesos vale una unidad de cada una de las otras.
+BASE_CURRENCY = "MXN"
 
 
 def round_money(value: float, decimals: int = 4) -> float:
@@ -14,6 +17,25 @@ def round_money(value: float, decimals: int = 4) -> float:
     """
     factor = 10 ** decimals
     return math.floor((float(value or 0.0) + sys.float_info.epsilon) * factor + 0.5) / factor
+
+
+def convert(value: float, source: str, target: str, rates: Dict[str, Any]) -> Optional[float]:
+    """Pasa un importe de una moneda a otra con los tipos de cambio capturados.
+
+    None si falta alguno: nunca se supone 1 a 1."""
+    if source == target:
+        return value
+    pesos = {BASE_CURRENCY: 1.0, **{code: float(r["rate"]) for code, r in rates.items()}}
+    return value * pesos[source] / pesos[target] if source in pesos and target in pesos else None
+
+
+def convert_cost(value: float, source: str, target: str, rates: Dict[str, Any]) -> Optional[float]:
+    """Costo listo para guardarse en un presupuesto: a centavos, o con 4 decimales si es menor que 10, para que un
+    tornillo de $0.85 no quede en USD 0.05. Idéntico a convertCost() de src/lib/currency.ts."""
+    converted = convert(value, source, target, rates)
+    if converted is None or source == target:
+        return converted
+    return round_money(converted, 2 if converted >= 10 else 4)
 
 
 def compute_component(component: Dict[str, Any]) -> Dict[str, Any]:

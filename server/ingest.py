@@ -17,7 +17,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import gemini
 
@@ -49,6 +49,56 @@ def normalize_uom(raw: str) -> str:
         return "unidad"
     low = val.lower().rstrip(".")
     return UOM_ALIASES.get(low, val)
+
+
+#: Cómo se nombra cada moneda. «$» solo no dice cuál es, y «peso» suele ser el de un material.
+_CURRENCIES = {
+    code: re.compile(names, re.I)
+    for code, names in {
+        "MXN": r"\b(?:mxn|mxp|m\.\s?n|moneda nacional|pesos)(?![a-z])",
+        "USD": r"\b(?:usd|d[oó]lares|dlls?|dls)(?![a-z])|us\$",
+        "EUR": r"\b(?:eur|euros?)(?![a-z])|€",
+        "COP": r"\bcop(?![a-z])",
+        "PEN": r"\bpen(?![a-z])",
+        "CAD": r"\bcad(?![a-z])",
+        "GBP": r"\bgbp(?![a-z])|£",
+    }.items()
+}
+#: En el resto del texto «CAD» casi siempre son planos, no dólares canadienses.
+_COMMON = ("MXN", "USD", "EUR")
+#: La de casi todos los documentos que se importan. Se usa si el archivo no dice otra, y se avisa.
+DEFAULT_CURRENCY = "MXN"
+CURRENCY_WARNING = "El archivo no dice en qué moneda está: se tomó como pesos (MXN). Si no es así, cámbiala antes de guardar."
+
+
+def _currencies_in(text: str, codes: Iterable[str]) -> List[str]:
+    """Las monedas que nombra un texto, en el orden en que aparecen."""
+    found = ((_CURRENCIES[code].search(text), code) for code in codes)
+    return [code for _, code in sorted((match.start(), code) for match, code in found if match)]
+
+
+def read_currency(text: Any) -> Optional[str]:
+    """La primera moneda que nombra una celda o un renglón («MXN», «Moneda: dólares»), o None."""
+    return next(iter(_currencies_in(str(text or ""), _CURRENCIES)), None)
+
+
+def _with_currency(doc: Dict[str, Any], stated: Optional[str], text: str = "") -> Dict[str, Any]:
+    """Pone la moneda del documento: la que dice su renglón de moneda, la única que nombra, o pesos con un aviso."""
+    named = _currencies_in(text, _COMMON)
+    code = stated or (named[0] if len(named) == 1 else None)
+    doc["currency"] = code or DEFAULT_CURRENCY
+    if not code and doc["items"]:
+        doc["warnings"] = [*doc["warnings"], CURRENCY_WARNING]
+    return doc
+
+
+#: Unidades que miden lo mismo al comparar precios.
+_UOM_GROUPS = ({"m", "ml"}, {"pza", "unidad"})
+
+
+def same_uom(a: Any, b: Any) -> bool:
+    ua, ub = normalize_uom(str(a or "")), normalize_uom(str(b or ""))
+    return ua == ub or any(ua in g and ub in g for g in _UOM_GROUPS)
 
 
 def parse_number(raw: Any) -> Optional[float]:
@@ -208,9 +258,9 @@ def _extract_items_from_rows(
         joined = " ".join(c for c in row if c).strip()
         low = joined.lower()
         if "moneda" in low or "currency" in low:
-            for c in row:
-                if re.fullmatch(r"(USD|MXN|EUR|COP|PEN|CAD|GBP)", c.strip(), re.I):
-                    meta["currency"] = c.strip().upper()
+            stated = read_currency(joined)
+            if stated:
+                meta.setdefault("currency", stated)
         if "cliente" in low or "client" in low:
             vals = [c.strip() for c in row if c.strip() and "cliente" not in c.lower() and "client" not in c.lower()]
             if vals:
@@ -408,18 +458,19 @@ def parse_xlsx_budget(data: bytes, filename: str) -> Dict[str, Any]:
     for rows in upa_candidates:
         _attach_upa_components(all_items, rows)
 
-    return {
+    doc = {
         "filename": filename,
         "sourceType": "xlsx",
         "extractor": "Parser XLSX local (Python)",
         "title": merged_meta.get("title") or os.path.splitext(filename)[0].replace("_", " "),
         "client": merged_meta.get("client", ""),
-        "currency": merged_meta.get("currency", "USD"),
         "surfaceM2": merged_meta.get("surfaceM2"),
         "grandTotal": merged_meta.get("grandTotal") or round(sum(it["lineTotal"] for it in all_items), 2),
         "items": all_items,
         "warnings": [] if all_items else ["No se detectaron columnas estándar de partidas en las hojas del Excel."],
     }
+    text = "\n".join(" ".join(c for c in row if c) for _, rows in sheets for row in rows)
+    return _with_currency(doc, merged_meta.get("currency"), text)
 
 
 def parse_csv_budget(data: bytes, filename: str) -> Dict[str, Any]:
@@ -434,18 +485,18 @@ def parse_csv_budget(data: bytes, filename: str) -> Dict[str, Any]:
     delimiter = ";" if sample.count(";") > sample.count(",") else ("\t" if sample.count("\t") > sample.count(",") else ",")
     rows = [[c.strip() for c in r] for r in csv.reader(io.StringIO(text), delimiter=delimiter)]
     items, meta = _extract_items_from_rows(rows, default_section="01. Partidas CSV")
-    return {
+    doc = {
         "filename": filename,
         "sourceType": "csv",
         "extractor": "Parser CSV local (Python)",
         "title": os.path.splitext(filename)[0].replace("_", " "),
         "client": meta.get("client", ""),
-        "currency": meta.get("currency", "USD"),
         "surfaceM2": meta.get("surfaceM2"),
         "grandTotal": meta.get("grandTotal") or round(sum(it["lineTotal"] for it in items), 2),
         "items": items,
         "warnings": [] if items else ["No se detectaron columnas de concepto y precio/importe en el CSV."],
     }
+    return _with_currency(doc, meta.get("currency"), text)
 
 
 def _decode_pdf_literal(raw: bytes) -> str:
@@ -537,9 +588,9 @@ def _extract_items_from_pdf_lines(lines: List[str]) -> Tuple[List[Dict[str, Any]
     for line in lines:
         low = line.lower()
         if "moneda" in low or "currency" in low:
-            m = re.search(r"\b(USD|MXN|EUR|COP|PEN|CAD|GBP)\b", line, re.I)
-            if m:
-                meta["currency"] = m.group(1).upper()
+            stated = read_currency(line)
+            if stated:
+                meta.setdefault("currency", stated)
         if any(skip in low for skip in ("subtotal", "descuento", "total general", "gran total", "iva ", "vat ", "página ", "page ")):
             if "total general" in low or "gran total" in low:
                 nums = [parse_number(x) for x in money_re.findall(line)]
@@ -608,7 +659,8 @@ def _extract_pdf_with_gemini(data: bytes, filename: str) -> Optional[Dict[str, A
     model = gemini.model_for("rapido")
     prompt = (
         "Extrae la estructura de este presupuesto o cotización en JSON estricto con las llaves: "
-        "title (string), client (string), currency (string de 3 letras, ej. MXN o USD), "
+        "title (string), client (string), currency (string de 3 letras, ej. MXN o USD; vacío si el documento no la dice: "
+        "«$» solo no basta), "
         "surfaceM2 (number o null), grandTotal (number o null), y items (array de objetos con: "
         "sectionTitle, code, name, description, uom, quantity, unitCost, unitPrice, lineTotal, "
         "components (array opcional de insumos con category en [material,labor,equipment,subcontract], code, name, uom, quantity, wastePct, unitCost)). "
@@ -641,18 +693,18 @@ def _extract_pdf_with_gemini(data: bytes, filename: str) -> Optional[Dict[str, A
                     "components": it.get("components") or [],
                 }
             )
-        return {
+        doc = {
             "filename": filename,
             "sourceType": "pdf",
             "extractor": f"Gemini AI ({model}) + PDF",
             "title": parsed.get("title") or os.path.splitext(filename)[0],
             "client": parsed.get("client") or "",
-            "currency": (parsed.get("currency") or "USD").upper(),
             "surfaceM2": parsed.get("surfaceM2"),
             "grandTotal": parsed.get("grandTotal") or round(sum(x["lineTotal"] for x in norm_items), 2),
             "items": norm_items,
             "warnings": [],
         }
+        return _with_currency(doc, read_currency(parsed.get("currency")))
     except Exception:
         return None
 
@@ -677,19 +729,19 @@ def parse_pdf_budget(data: bytes, filename: str) -> Dict[str, Any]:
             "Puedes revisar el texto extraído o importar la versión en Excel/CSV."
         )
 
-    return {
+    doc = {
         "filename": filename,
         "sourceType": "pdf",
         "extractor": "Parser PDF local (Python)",
         "title": os.path.splitext(filename)[0].replace("_", " "),
         "client": meta.get("client", ""),
-        "currency": meta.get("currency", "USD"),
         "surfaceM2": meta.get("surfaceM2"),
         "grandTotal": meta.get("grandTotal") or round(sum(it["lineTotal"] for it in items), 2),
         "items": items,
         "rawPreviewLines": lines[:40],
         "warnings": warnings,
     }
+    return _with_currency(doc, meta.get("currency"), "\n".join(lines))
 
 
 def extract_document(data: bytes, filename: str) -> Dict[str, Any]:

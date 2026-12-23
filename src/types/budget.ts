@@ -170,6 +170,8 @@ export interface Budget {
   updatedByName?: string;
   /** 'catalog' si el último cambio fue un precio que se actualizó desde el catálogo. */
   updatedVia?: 'catalog';
+  /** Presupuesto de ejemplo que trae ARCA. Lo dice el servidor; no cuenta en Cartera ni como referencia de precios. */
+  sample?: boolean;
   summary?: BudgetSummary;
 }
 
@@ -186,6 +188,7 @@ export interface CatalogResource {
   domain: DomainType;
   uom: string;
   unitCost: number;
+  currency: string;
   supplier: string;
   notes: string;
   updatedAt?: string;
@@ -196,6 +199,15 @@ export interface CatalogSync {
   id: string;
   from: string;
   to: string;
+  /** El costo en la moneda de ese presupuesto. */
+  unitCost: number;
+}
+
+/** Presupuesto al que no se le pudo llevar el precio del catálogo: falta un tipo de cambio. */
+export interface CatalogPending {
+  id: string;
+  code: string;
+  currency: string;
 }
 
 export interface UpaTemplate {
@@ -205,6 +217,8 @@ export interface UpaTemplate {
   domain: DomainType;
   uom: string;
   description: string;
+  /** Moneda de los costos de sus insumos. */
+  currency: string;
   components: UpaComponent[];
   updatedAt?: string;
 }
@@ -284,8 +298,13 @@ export interface MemoryMatch {
   score: number;
 }
 
+/** Precios de la misma unidad, ya en una sola moneda. */
 export interface MemoryPriceStats {
   count: number;
+  uom: string;
+  currency: string;
+  /** Monedas que quedaron fuera por no tener tipo de cambio. */
+  withoutRate: string[];
   min: number;
   avg: number;
   median: number;

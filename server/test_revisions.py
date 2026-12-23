@@ -154,13 +154,15 @@ class ConflictTests(ServerCase):
         linked = self.new_budget()
         other = self.new_budget(sections=[])
         item = {"id": "res-prueba", "code": "INSUMO-SECRETO", "name": "Panel de yeso", "category": "material",
-                "uom": "hoja", "unitCost": 150, "syncBudgets": True}
+                "uom": "hoja", "unitCost": 150, "currency": "MXN", "syncBudgets": True}
         self.addCleanup(db.delete_catalog_item, "res-prueba")
         status, saved = self.req("PUT", "/api/catalog/res-prueba", item)
         self.assertEqual(status, 200)
         versions = self.req("GET", "/api/budgets/versions")[1]["versions"]
         self.assertEqual(
-            saved["syncedBudgets"], [{"id": linked["id"], "from": linked["updatedAt"], "to": versions[linked["id"]]}])
+            saved["syncedBudgets"],
+            [{"id": linked["id"], "from": linked["updatedAt"], "to": versions[linked["id"]], "unitCost": 150.0}])
+        self.assertEqual(saved["pendingBudgets"], [])
         self.assertEqual(versions[other["id"]], other["updatedAt"])
         after = self.req("GET", f"/api/budgets/{linked['id']}")[1]
         self.assertEqual(after["sections"][0]["items"][0]["components"][0]["unitCost"], 150)
@@ -169,6 +171,29 @@ class ConflictTests(ServerCase):
         self.assertEqual(self.req("PUT", "/api/catalog/res-prueba", item)[1]["syncedBudgets"], [])
         # Guardar el presupuesto quita la marca
         self.assertNotIn("updatedVia", self.req("PUT", f"/api/budgets/{linked['id']}", after)[1])
+
+
+    def test_catalog_sync_converts_to_the_currency_of_each_budget(self):
+        pesos, dollars = self.new_budget(), self.new_budget(currency="USD")
+        item = {"id": "res-prueba", "code": "X", "name": "Panel de yeso", "uom": "hoja", "unitCost": 22, "currency": "USD", "syncBudgets": True}
+        self.addCleanup(db.delete_catalog_item, "res-prueba")
+        self.addCleanup(self.req, "PUT", "/api/fx-rates", {"rates": {"USD": None}})
+        cost = lambda b: self.req("GET", f"/api/budgets/{b['id']}")[1]["sections"][0]["items"][0]["components"][0]["unitCost"]  # noqa: E731
+
+        # Sin tipo de cambio el de pesos no se toca y se dice cuál fue
+        saved = self.req("PUT", "/api/catalog/res-prueba", item)[1]
+        self.assertEqual([s["id"] for s in saved["syncedBudgets"]], [dollars["id"]])
+        self.assertEqual(saved["pendingBudgets"], [{"id": pesos["id"], "code": pesos["code"], "currency": "MXN"}])
+        self.assertEqual((cost(pesos), cost(dollars)), (100, 22))
+
+        self.req("PUT", "/api/fx-rates", {"rates": {"USD": 18.5}})
+        saved = self.req("PUT", "/api/catalog/res-prueba", item)[1]
+        self.assertEqual([(s["id"], s["unitCost"]) for s in saved["syncedBudgets"]], [(pesos["id"], 407.0)])
+        self.assertEqual((cost(pesos), cost(dollars)), (407.0, 22))
+
+        # Un precio en pesos llega a los dólares con sus decimales: no se queda en 0.05
+        saved = self.req("PUT", "/api/catalog/res-prueba", {**item, "unitCost": 0.85, "currency": "MXN"})[1]
+        self.assertEqual((cost(pesos), cost(dollars)), (0.85, 0.0459))
 
 
 class RevisionTests(ServerCase):

@@ -20,7 +20,7 @@ sys.path.insert(0, str(SERVER_DIR))
 
 import _testdb  # noqa: F401  (debe ir antes de `db`: usa una BD temporal)
 import db
-from pricing import compute_budget
+from pricing import compute_budget, convert_cost
 
 PARITY_SCRIPT = ROOT_DIR / "scripts" / "pricing_parity.mjs"
 TOLERANCE = 1e-6
@@ -83,16 +83,21 @@ class PricingParityTests(unittest.TestCase):
         seeds = db.list_budgets()
         self.assertGreaterEqual(len(seeds), 3)
         budgets = seeds + _edge_case_budgets(seeds[0])
+        rates = {"USD": {"rate": 18.4321}, "EUR": {"rate": 20.07}}
+        # Costos desde un tornillo hasta un equipo, con los que caen justo en la mitad del redondeo.
+        costs = [(value, source, target) for value in (0.85, 1.005, 9.99995, 10, 22, 185.005, 640, 28500.55)
+                 for source in ("MXN", "USD", "EUR") for target in ("MXN", "USD", "GBP")]
 
         result = subprocess.run(
             [_find_node(), str(PARITY_SCRIPT)],
-            input=json.dumps(budgets), capture_output=True, text=True, encoding="utf-8",
-            cwd=ROOT_DIR, timeout=60,
+            input=json.dumps({"budgets": budgets, "costs": costs, "fx": {"base": "MXN", "rates": rates}}),
+            capture_output=True, text=True, encoding="utf-8", cwd=ROOT_DIR, timeout=60,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         ts_results = json.loads(result.stdout)
 
-        for budget, ts in zip(budgets, ts_results):
+        self.assertEqual([convert_cost(*cost, rates) for cost in costs], ts_results["costs"])
+        for budget, ts in zip(budgets, ts_results["budgets"]):
             py = compute_budget(copy.deepcopy(budget))
             with self.subTest(budget=budget["id"]):
                 self._compare(py["summary"], ts["summary"], "summary")

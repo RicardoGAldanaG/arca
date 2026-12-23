@@ -74,6 +74,33 @@ export function Modal({ icon: Icon, eyebrow, title, busy = false, onClose, child
   );
 }
 
+interface ChoiceProps {
+  icon: LucideIcon;
+  title: string;
+  /** Qué pasa si se elige. */
+  detail: string;
+  disabled?: boolean;
+  onClick: () => void;
+}
+
+/** Una de las salidas que ofrece una ventana. */
+export function Choice({ icon: Icon, title, detail, disabled, onClick }: ChoiceProps) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className="tile card-hover flex cursor-pointer items-start gap-3 p-4 text-left disabled:cursor-not-allowed disabled:opacity-50"
+    >
+      <Icon className="mt-0.5 h-4 w-4 shrink-0 text-sky-600" />
+      <span className="min-w-0">
+        <span className="block text-sm font-semibold text-slate-900">{title}</span>
+        <span className="mt-0.5 block text-xs text-slate-600">{detail}</span>
+      </span>
+    </button>
+  );
+}
+
 /** Aviso dentro de una ventana. */
 export function Notice({ tone, children }: { tone: 'error' | 'ok' | 'info'; children: ReactNode }) {
   const look = {
