@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from functools import lru_cache
-from typing import Dict, FrozenSet, List, Optional, Tuple
+from typing import Dict, FrozenSet, Iterator, List, Optional, Tuple
 
 import rag
 
@@ -123,6 +123,7 @@ def _compile() -> Dict[Tuple[str, ...], str]:
 
 _PHRASES = _compile()
 _LONGEST = max(len(p) for p in _PHRASES)
+NAMES: FrozenSet[str] = frozenset(_PHRASES.values())
 
 #: Nombres generales. «Madera» acepta una referencia de pino, y en «madera de pino» solo cuenta el pino.
 _GENERAL: Dict[str, FrozenSet[str]] = {
@@ -181,6 +182,12 @@ def compare(concept: str, name: str, description: str = "") -> Optional[str]:
     return "ref_unknown" if all(any(_accepts(o, w) for w in wanted) for o in offered) else "different"
 
 
+def plain_words(text: str) -> List[str]:
+    """Las palabras de un nombre con cada material dicho de una sola forma, para comparar nombres: «Panel de yeso» y
+    «Tablaroca» dan lo mismo."""
+    return [material or token for material, token in _scan(rag.tokenize(text))]
+
+
 def _covers(wanted: Tuple[str, ...], offered: Tuple[str, ...]) -> bool:
     """La referencia tiene todos los materiales pedidos y el principal de ella es uno de ellos."""
     return (
@@ -207,18 +214,15 @@ def _parts(text: str) -> List[str]:
 
 
 def _find(part: str) -> List[str]:
-    tokens = rag.tokenize(part)
-    found: List[str] = []
+    return list(dict.fromkeys(material for material, _ in _scan(rag.tokenize(part)) if material))
+
+
+def _scan(tokens: List[str]) -> Iterator[Tuple[Optional[str], str]]:
+    """Recorre las palabras: el material que nombran, si nombran alguno, y la primera de ellas."""
     i = 0
     while i < len(tokens):
         # Primero la frase más larga: «acero inoxidable» antes que «acero».
-        for size in range(min(_LONGEST, len(tokens) - i), 0, -1):
-            material = _PHRASES.get(tuple(tokens[i : i + size]))
-            if material:
-                if material not in found:
-                    found.append(material)
-                i += size
-                break
-        else:
-            i += 1
-    return found
+        sizes = range(min(_LONGEST, len(tokens) - i), 0, -1)
+        size = next((n for n in sizes if tuple(tokens[i : i + n]) in _PHRASES), 0)
+        yield (_PHRASES[tuple(tokens[i : i + size])] if size else None), tokens[i]
+        i += size or 1

@@ -93,12 +93,35 @@ def _with_currency(doc: Dict[str, Any], stated: Optional[str], text: str = "") -
 
 
 #: Unidades que miden lo mismo al comparar precios.
-_UOM_GROUPS = ({"m", "ml"}, {"pza", "unidad"})
+_SAME_UOM = {"ml": "m", "unidad": "pza"}
+
+
+def uom_key(raw: Any) -> str:
+    """La unidad escrita de una sola forma: dos que miden lo mismo dan igual."""
+    uom = normalize_uom(str(raw or ""))
+    return _SAME_UOM.get(uom, uom)
 
 
 def same_uom(a: Any, b: Any) -> bool:
-    ua, ub = normalize_uom(str(a or "")), normalize_uom(str(b or ""))
-    return ua == ub or any(ua in g and ub in g for g in _UOM_GROUPS)
+    return uom_key(a) == uom_key(b)
+
+
+#: Muchos documentos solo traen el precio de venta. Entonces se supone que el costo es esta parte del precio.
+_ASSUMED_COST = 0.75
+
+
+def _assumed_cost(price: float) -> Dict[str, Any]:
+    return {"unitCost": round(price * _ASSUMED_COST, 4), "costEstimated": True}
+
+
+def cost_is_assumed(item: Dict[str, Any]) -> bool:
+    """Si el costo de la partida no lo dice el documento, sino que se supuso a partir de su precio."""
+    if item.get("costEstimated") is not None:
+        return bool(item["costEstimated"])
+    # Lo que se indexó antes de anotarlo: se reconoce porque es justo esa parte del precio de lista o del neto.
+    cost = float(item.get("unitCost") or 0)
+    bases = (float(item.get(key) or 0) for key in ("unitPrice", "netUnitPrice"))
+    return any(base and abs(cost - base * _ASSUMED_COST) < 0.006 for base in bases)
 
 
 def parse_number(raw: Any) -> Optional[float]:
@@ -344,8 +367,6 @@ def _extract_items_from_rows(
             u_price = round(line_total / qty_val, 4)
         if u_price is None and u_cost is not None:
             u_price = u_cost
-        if u_cost is None and u_price is not None:
-            u_cost = round(u_price * 0.75, 4)
         if line_total is None and u_price is not None:
             line_total = round((net_price if net_price is not None else u_price) * qty_val, 2)
 
@@ -357,7 +378,11 @@ def _extract_items_from_rows(
                 "description": "",
                 "uom": uom,
                 "quantity": qty_val,
-                "unitCost": round(u_cost or 0.0, 4),
+                **(
+                    {"unitCost": round(u_cost, 4), "costEstimated": False}
+                    if u_cost is not None
+                    else _assumed_cost(u_price or 0.0)
+                ),
                 "unitPrice": round(u_price or 0.0, 4),
                 "netUnitPrice": round(net_price, 4) if net_price is not None else None,
                 "lineTotal": round(line_total or 0.0, 2),
@@ -644,7 +669,7 @@ def _extract_items_from_pdf_lines(lines: List[str]) -> Tuple[List[Dict[str, Any]
                         "description": "",
                         "uom": uom,
                         "quantity": qty,
-                        "unitCost": round(unit_price * 0.75, 4),
+                        **_assumed_cost(unit_price),
                         "unitPrice": round(unit_price, 4),
                         "netUnitPrice": None,
                         "lineTotal": round(line_total, 2),
@@ -676,7 +701,7 @@ def _extract_pdf_with_gemini(data: bytes, filename: str) -> Optional[Dict[str, A
         for idx, it in enumerate(raw_items, start=1):
             qty = float(it.get("quantity") or 1)
             u_price = float(it.get("unitPrice") or 0)
-            u_cost = float(it.get("unitCost") or (u_price * 0.75))
+            u_cost = float(it.get("unitCost") or 0)
             l_tot = float(it.get("lineTotal") or (qty * u_price))
             norm_items.append(
                 {
@@ -686,7 +711,7 @@ def _extract_pdf_with_gemini(data: bytes, filename: str) -> Optional[Dict[str, A
                     "description": it.get("description") or "",
                     "uom": normalize_uom(it.get("uom") or "unidad"),
                     "quantity": qty,
-                    "unitCost": round(u_cost, 4),
+                    **({"unitCost": round(u_cost, 4), "costEstimated": False} if u_cost else _assumed_cost(u_price)),
                     "unitPrice": round(u_price, 4),
                     "netUnitPrice": None,
                     "lineTotal": round(l_tot, 2),

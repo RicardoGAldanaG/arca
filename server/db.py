@@ -110,6 +110,7 @@ def init_db() -> None:
                 uom TEXT DEFAULT 'unidad',
                 quantity REAL DEFAULT 1,
                 unit_cost REAL DEFAULT 0,
+                cost_estimated INTEGER,
                 unit_price REAL DEFAULT 0,
                 net_unit_price REAL,
                 line_total REAL DEFAULT 0,
@@ -189,16 +190,19 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_budget_audits_budget ON budget_audits (budget_id);
             """
         )
-        _add_currencies(conn)
+        # El catálogo y las plantillas nacieron sin moneda, y la pantalla mostraba sus precios en dólares: eso son.
+        _add_column(conn, "catalog_resources", "currency", "TEXT NOT NULL DEFAULT 'USD'")
+        _add_column(conn, "upa_templates", "currency", "TEXT NOT NULL DEFAULT 'USD'")
+        # Si el costo se supuso a partir del precio. Queda vacío en lo que se indexó antes de anotarlo.
+        _add_column(conn, "historical_items", "cost_estimated", "INTEGER")
         _move_auto_notes(conn)
     seed_if_empty()
 
 
-def _add_currencies(conn: sqlite3.Connection) -> None:
-    """El catálogo y las plantillas nacieron sin moneda, y la pantalla mostraba sus precios en dólares: eso son."""
-    for table in ("catalog_resources", "upa_templates"):
-        if "currency" not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
-            conn.execute(f"ALTER TABLE {table} ADD COLUMN currency TEXT NOT NULL DEFAULT 'USD'")
+def _add_column(conn: sqlite3.Connection, table: str, column: str, kind: str) -> None:
+    """Agrega la columna a una base que ya existía sin ella."""
+    if column not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
 
 
 # Textos que ARCA escribía sola en la descripción de una partida o en las notas del presupuesto para recordar de
@@ -985,9 +989,28 @@ def save_catalog_item(
     """Guarda el insumo. Con sync_budgets lleva su precio a los presupuestos que lo usan, convertido a la moneda de
     cada uno, y devuelve en ``syncedBudgets`` de qué versión a cuál pasó cada uno, para que la interfaz no lo confunda
     con otra persona. En ``pendingBudgets`` van los que no cambiaron porque falta un tipo de cambio."""
+    with get_conn() as conn:
+        saved = _write_catalog_item(conn, item, utc_now())
+        if sync_budgets:
+            saved["syncedBudgets"], saved["pendingBudgets"] = _sync_budgets(conn, saved, rates or {}, author)
+    return saved
+
+
+def save_catalog_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Guarda varios insumos juntos: todos o ninguno. No toca los presupuestos.
+
+    LookupError con el nombre del que traiga un id que ya no existe: alguien lo eliminó mientras tanto."""
     now = utc_now()
+    with get_conn() as conn:
+        known = {r["id"] for r in conn.execute("SELECT id FROM catalog_resources")}
+        for item in items:
+            if item.get("id") and item["id"] not in known:
+                raise LookupError(item["name"])
+        return [_write_catalog_item(conn, item, now) for item in items]
+
+
+def _write_catalog_item(conn: sqlite3.Connection, item: Dict[str, Any], now: str) -> Dict[str, Any]:
     item_id = item.get("id") or f"res-{uuid.uuid4().hex[:8]}"
-    unit_cost = float(item.get("unitCost", 0) or 0)
     saved = {
         "id": item_id,
         "code": item.get("code", ""),
@@ -995,46 +1018,31 @@ def save_catalog_item(
         "category": item.get("category", "material"),
         "domain": item.get("domain", "general"),
         "uom": item.get("uom", "unidad"),
-        "unitCost": unit_cost,
+        "unitCost": float(item.get("unitCost", 0) or 0),
+        "currency": _currency_for(conn, "catalog_resources", item_id, item.get("currency")),
         "supplier": item.get("supplier", ""),
         "notes": item.get("notes", ""),
         "updatedAt": now,
     }
-    with get_conn() as conn:
-        saved["currency"] = _currency_for(conn, "catalog_resources", item_id, item.get("currency"))
-        conn.execute(
-            """
-            INSERT INTO catalog_resources
-                (id, code, name, category, domain, uom, unit_cost, currency, supplier, notes, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                code=excluded.code,
-                name=excluded.name,
-                category=excluded.category,
-                domain=excluded.domain,
-                uom=excluded.uom,
-                unit_cost=excluded.unit_cost,
-                currency=excluded.currency,
-                supplier=excluded.supplier,
-                notes=excluded.notes,
-                updated_at=excluded.updated_at
-            """,
-            (
-                saved["id"],
-                saved["code"],
-                saved["name"],
-                saved["category"],
-                saved["domain"],
-                saved["uom"],
-                saved["unitCost"],
-                saved["currency"],
-                saved["supplier"],
-                saved["notes"],
-                now,
-            ),
-        )
-        if sync_budgets:
-            saved["syncedBudgets"], saved["pendingBudgets"] = _sync_budgets(conn, saved, rates or {}, author)
+    conn.execute(
+        """
+        INSERT INTO catalog_resources
+            (id, code, name, category, domain, uom, unit_cost, currency, supplier, notes, updated_at)
+        VALUES (:id, :code, :name, :category, :domain, :uom, :unitCost, :currency, :supplier, :notes, :updatedAt)
+        ON CONFLICT(id) DO UPDATE SET
+            code=excluded.code,
+            name=excluded.name,
+            category=excluded.category,
+            domain=excluded.domain,
+            uom=excluded.uom,
+            unit_cost=excluded.unit_cost,
+            currency=excluded.currency,
+            supplier=excluded.supplier,
+            notes=excluded.notes,
+            updated_at=excluded.updated_at
+        """,
+        saved,
+    )
     return saved
 
 
@@ -1113,6 +1121,44 @@ def delete_template(tpl_id: str) -> bool:
         return cur.rowcount > 0
 
 
+def _historical_doc(r: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": r["id"],
+        "filename": r["filename"],
+        "sourceType": r["source_type"],
+        "title": r["title"],
+        "client": r["client"],
+        "domain": r["domain"],
+        "currency": r["currency"],
+        "surfaceM2": r["surface_m2"],
+        "grandTotal": r["grand_total"],
+        "extractor": r["extractor"],
+        "notes": r["notes"],
+        "createdAt": r["created_at"],
+    }
+
+
+def _historical_item(r: sqlite3.Row) -> Dict[str, Any]:
+    estimated = r["cost_estimated"]
+    return {
+        "id": r["id"],
+        "docId": r["doc_id"],
+        "sectionTitle": r["section_title"],
+        "code": r["code"],
+        "name": r["name"],
+        "description": r["description"],
+        "uom": r["uom"],
+        "quantity": r["quantity"],
+        "unitCost": r["unit_cost"],
+        "costEstimated": None if estimated is None else bool(estimated),
+        "unitPrice": r["unit_price"],
+        "netUnitPrice": r["net_unit_price"],
+        "lineTotal": r["line_total"],
+        "components": json.loads(r["components_json"]),
+        "createdAt": r["created_at"],
+    }
+
+
 def list_historical_docs() -> List[Dict[str, Any]]:
     with get_conn() as conn:
         rows = conn.execute(
@@ -1124,24 +1170,15 @@ def list_historical_docs() -> List[Dict[str, Any]]:
             ORDER BY d.created_at DESC
             """
         ).fetchall()
-    return [
-        {
-            "id": r["id"],
-            "filename": r["filename"],
-            "sourceType": r["source_type"],
-            "title": r["title"],
-            "client": r["client"],
-            "domain": r["domain"],
-            "currency": r["currency"],
-            "surfaceM2": r["surface_m2"],
-            "grandTotal": r["grand_total"],
-            "extractor": r["extractor"],
-            "notes": r["notes"],
-            "createdAt": r["created_at"],
-            "itemCount": r["item_count"],
-        }
-        for r in rows
-    ]
+    return [{**_historical_doc(r), "itemCount": r["item_count"]} for r in rows]
+
+
+def get_historical_doc(doc_id: str) -> Optional[Dict[str, Any]]:
+    """Un documento de la Memoria con sus partidas en ``items``, en el orden en que venían. None si no existe."""
+    with get_conn() as conn:
+        doc = conn.execute("SELECT * FROM historical_docs WHERE id = ?", (doc_id,)).fetchone()
+        items = conn.execute("SELECT * FROM historical_items WHERE doc_id = ? ORDER BY rowid", (doc_id,)).fetchall()
+    return {**_historical_doc(doc), "items": [_historical_item(r) for r in items]} if doc else None
 
 
 def list_historical_items() -> List[Dict[str, Any]]:
@@ -1156,24 +1193,11 @@ def list_historical_items() -> List[Dict[str, Any]]:
         ).fetchall()
     return [
         {
-            "id": r["id"],
-            "docId": r["doc_id"],
+            **_historical_item(r),
             "docFilename": r["doc_filename"],
             "docTitle": r["doc_title"],
             "client": r["doc_client"],
             "currency": r["doc_currency"],
-            "sectionTitle": r["section_title"],
-            "code": r["code"],
-            "name": r["name"],
-            "description": r["description"],
-            "uom": r["uom"],
-            "quantity": r["quantity"],
-            "unitCost": r["unit_cost"],
-            "unitPrice": r["unit_price"],
-            "netUnitPrice": r["net_unit_price"],
-            "lineTotal": r["line_total"],
-            "components": json.loads(r["components_json"]),
-            "createdAt": r["created_at"],
         }
         for r in rows
     ]
@@ -1238,9 +1262,9 @@ def save_historical_doc(doc: Dict[str, Any]) -> Dict[str, Any]:
             conn.execute(
                 """
                 INSERT INTO historical_items (
-                    id, doc_id, section_title, code, name, description, uom,
-                    quantity, unit_cost, unit_price, net_unit_price, line_total, components_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    id, doc_id, section_title, code, name, description, uom, quantity,
+                    unit_cost, cost_estimated, unit_price, net_unit_price, line_total, components_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     item_id,
@@ -1252,6 +1276,7 @@ def save_historical_doc(doc: Dict[str, Any]) -> Dict[str, Any]:
                     it.get("uom") or "unidad",
                     float(it.get("quantity") or 1),
                     float(it.get("unitCost") or 0),
+                    None if it.get("costEstimated") is None else int(bool(it["costEstimated"])),
                     float(it.get("unitPrice") or 0),
                     float(it["netUnitPrice"]) if it.get("netUnitPrice") not in (None, "") else None,
                     float(it.get("lineTotal") or 0),

@@ -6,6 +6,7 @@ import * as store from '../src/lib/budgetStore.ts';
 import { compareBudgets } from '../src/lib/compare.ts';
 import * as money from '../src/lib/currency.ts';
 import { daysBetween, formatDay, formatWhen, localDay } from '../src/lib/dates.ts';
+import * as intake from '../src/lib/intake.ts';
 import { summarizePortfolio } from '../src/lib/portfolio.ts';
 import { computeBudget } from '../src/lib/pricing.ts';
 import * as refs from '../src/lib/references.ts';
@@ -224,6 +225,21 @@ test('lo que se inserta llega en la moneda del presupuesto', () => {
   assert.deepEqual(places(refs.addItem({ ...two, sections: [] }, simple)), [1]);
 });
 
+test('las notas del catálogo no llegan a la descripción que ve el cliente', () => {
+  const match = { name: 'Cemento', code: 'MAT-1', description: 'Precio de «Cocinas Alfa · REF-1»', uom: 'bulto', unitCost: 200, unitPrice: 0, currency: 'MXN', components: [], sourceLabel: 'Catálogo' };
+  const listed = refs.itemFromMatch({ ...match, sourceKind: 'catalog' }, 'MXN', money.NO_RATES);
+  assert.equal(listed.description, '');
+  assert.equal(listed.internalNote, 'Referencia: Catálogo · Precio de «Cocinas Alfa · REF-1»');
+  const archived = (description, sourceKind = 'historical') => refs.itemFromMatch({ ...match, sourceKind, description }, 'MXN', money.NO_RATES);
+  assert.equal(archived('Bulto de 50 kg').description, 'Bulto de 50 kg');
+  // La descripción de un documento puede traer lo que cobra el proveedor.
+  for (const text of ['Placa de 12 mm. Precio de lista $16,000', 'Gris · Precio unitario US$980', 'Tarifa: 350 MXN/m²', 'Cuesta 90 pesos']) {
+    const line = archived(text);
+    assert.deepEqual([line.description, line.internalNote], ['', `Referencia: Catálogo · ${text}`]);
+  }
+  assert.equal(archived('Incluye bono de $500', 'budget').description, 'Incluye bono de $500'); // esa ya la vio un cliente
+});
+
 test('cambiar de moneda convierte todos los importes', () => {
   const pesos = budget('a', {
     discountType: 'fixed', discountValue: 500, marketAvgPerM2: 9000, marketProjectMax: 200000, priceRounding: 50,
@@ -380,4 +396,99 @@ test('sin sesión de Google no hay a quién esperar: la petición falla en el mo
   assert.equal((await call('guardar', true)).status, 401);
   assert.equal(server.asked, 2);
   assert.equal(session.expired, false);
+});
+
+const listed = (id, extra = {}) => ({ id, code: 'MAT-1', name: 'Cemento Portland', category: 'material', domain: 'general', uom: 'bulto', unitCost: 10, currency: 'USD', supplier: 'Materiales Delta', notes: '', updatedAt: 'x', ...extra });
+const found = (name, extra = {}) => ({ code: '', name, category: 'material', uom: 'pza', cost: 100, basis: 'price', detail: '', uses: 1, costRange: null, match: null, ...extra });
+const matched = (kind, item, comparable = true) => ({ match: { kind, item, comparable } });
+const intakeDoc = { id: 'd1', title: 'Cocinas Alfa · REF-1', domain: 'manufacturing', currency: 'MXN' };
+const everyone = { supplier: 'Cocinas Alfa', percent: 100 };
+const rowsOf = (...inputs) => intake.rowsFrom({ doc: intakeDoc, supplier: '', inputs, unpriced: 0 });
+
+test('de un documento entran solos los insumos nuevos; lo que ya está espera a que alguien decida', () => {
+  const rows = rowsOf(found('Horno'), found('Cocina completa', { uom: 'lote' }), found('Cemento gris', matched('similar', listed('a'))), found('Cemento Portland', matched('same', listed('b'))));
+  assert.deepEqual(rows.map((r) => [r.include, r.mode]), [[true, 'add'], [false, 'add'], [false, 'add'], [false, 'update']]);
+});
+
+test('compara el precio del documento con el del catálogo en la misma moneda', () => {
+  const fx = { base: 'MXN', rates: { USD: { rate: 18, updatedAt: '2026-01-01T00:00:00Z' } } };
+  const group = (cost, percent = 100, rates = fx) => intake.groupOf(found('Cemento', { cost, ...matched('same', listed('a')) }), intakeDoc, percent, rates);
+  assert.equal(group(180), 'equal');
+  assert.equal(group(184), 'equal'); // el tipo de cambio se mueve: 2 % no es otro precio
+  assert.equal(group(200), 'price');
+  assert.equal(group(360, 50), 'equal'); // el costo es la mitad de lo que dice el documento
+  assert.equal(group(180, 100, money.NO_RATES), 'price'); // sin tipo de cambio no se da por igual
+  const pesos = (cost) => intake.groupOf(found('Cemento', { cost, ...matched('same', listed('a', { unitCost: 180, currency: 'MXN' })) }), intakeDoc, 100, fx);
+  assert.deepEqual([pesos(180.5), pesos(184)], ['equal', 'price']);
+  assert.equal(intake.groupOf(found('Horno'), intakeDoc, 100, fx), 'new');
+  assert.equal(intake.groupOf(found('Cemento', { cost: 180, ...matched('similar', listed('a')) }), intakeDoc, 100, fx), 'similar');
+});
+
+test('un insumo nuevo lleva los datos del documento y lo que la persona corrigió', () => {
+  const [row] = rowsOf(found('Horno', { code: 'H-60', cost: 9000, detail: 'De 60 cm' }));
+  assert.deepEqual(intake.draftOf(row, intakeDoc, everyone), {
+    code: 'H-60', name: 'Horno', category: 'material', domain: 'manufacturing', uom: 'pza', unitCost: 9000, currency: 'MXN',
+    supplier: 'Cocinas Alfa', notes: 'De 60 cm · Precio de «Cocinas Alfa · REF-1»',
+  });
+  const edited = { ...row, edits: { name: 'Horno eléctrico', supplier: '' } };
+  const draft = intake.draftOf(edited, intakeDoc, { ...everyone, percent: 60 });
+  assert.deepEqual([draft.name, draft.supplier, draft.unitCost], ['Horno eléctrico', '', 5400]);
+  // El porcentaje solo se aplica a lo que salió de un precio de venta, y no a un costo escrito a mano.
+  assert.equal(intake.draftOf({ ...row, edits: { unitCost: 7000 } }, intakeDoc, { ...everyone, percent: 60 }).unitCost, 7000);
+  const [real] = rowsOf(found('Horno', { cost: 9000, basis: 'cost' }));
+  assert.equal(intake.draftOf(real, intakeDoc, { ...everyone, percent: 60 }).unitCost, 9000);
+});
+
+test('actualizar un precio conserva lo demás del insumo y anota de dónde salió, una sola vez', () => {
+  const item = listed('a', { notes: 'Bulto de 50 kg · Precio de «Cotización vieja»' });
+  const [row] = rowsOf(found('Cemento gris', { cost: 215, ...matched('similar', item) }));
+  const draft = intake.draftOf(intake.choose(row, 'update'), intakeDoc, everyone);
+  assert.deepEqual(draft, {
+    id: 'a', code: 'MAT-1', name: 'Cemento Portland', category: 'material', domain: 'general', uom: 'bulto', unitCost: 215, currency: 'MXN',
+    supplier: 'Materiales Delta', notes: 'Bulto de 50 kg · Precio de «Cocinas Alfa · REF-1»',
+  });
+  assert.equal(intake.draftOf(intake.choose(row, 'add'), intakeDoc, everyone).id, undefined);
+});
+
+test('lo que ya se dijo que era el mismo no se vuelve a preguntar', () => {
+  const kind = (notes, comparable = true) => rowsOf(found('Cemento gris', matched('similar', listed('a', { notes }), comparable)))[0].input.match.kind;
+  assert.equal(kind('Bulto de 50 kg · Precio de «Cocinas Alfa · REF-1»'), 'same');
+  assert.equal(kind('Precio de «Otra cotización»'), 'similar');
+  assert.equal(kind('Precio de «Cocinas Alfa · REF-1»', false), 'similar');
+});
+
+test('al cambiar entre el mismo y otro, lo corregido para uno no se queda en el otro', () => {
+  const [row] = rowsOf(found('Cemento gris', matched('similar', listed('a'))));
+  const asOther = { ...intake.choose(row, 'add'), edits: { name: 'Cemento gris 50 kg', unitCost: 210 } };
+  assert.equal(asOther.include, true);
+  assert.deepEqual(intake.choose(asOther, 'add'), { ...asOther, include: false }); // elegir lo mismo otra vez lo deja fuera
+  assert.deepEqual(intake.choose(asOther, 'update').edits, { unitCost: 210 });
+});
+
+test('marcar todos agrega los nuevos y actualiza los que ya están; otra vez los quita', () => {
+  const news = rowsOf(found('Horno'), found('Cocina completa', { uom: 'lote' }));
+  const old = rowsOf(found('Cemento', matched('same', listed('a'))), found('Arena', matched('same', listed('b'))));
+  const state = (rows) => rows.map((r) => (r.include ? r.mode : '-'));
+  assert.deepEqual(state(intake.toggleAll(news)), ['add', 'add']);
+  assert.deepEqual(state(intake.toggleAll(intake.toggleAll(news))), ['-', '-']);
+  // El que se iba a agregar aparte también pasa a actualizarse.
+  assert.deepEqual(state(intake.toggleAll([intake.choose(old[0], 'add'), old[1]])), ['update', 'update']);
+});
+
+test('dice qué falta antes de guardar y cuenta lo que se hizo', () => {
+  const same = matched('similar', listed('a'));
+  const [horno, gris, blanco] = rowsOf(found('Horno'), found('Cemento gris', same), found('Cemento blanco', same));
+  const problem = (...rows) => intake.firstProblem(rows, intakeDoc, everyone)?.message ?? '';
+  assert.equal(problem(horno, gris, blanco), '');
+  assert.match(problem({ ...horno, edits: { name: ' ' } }), /sin nombre/);
+  assert.match(problem({ ...horno, edits: { unitCost: 0 } }), /Falta el costo de «Horno»/);
+  assert.equal(problem({ ...horno, include: false, edits: { unitCost: 0 } }), '');
+  const both = [intake.choose(gris, 'update'), intake.choose(blanco, 'update')];
+  assert.match(problem(...both), /Dos renglones cambian el precio de «Cemento Portland»/);
+
+  assert.equal(intake.describeChoice([gris]), '');
+  assert.equal(intake.describeChoice([horno]), 'Agregar un insumo');
+  assert.equal(intake.describeChoice([horno, intake.choose(gris, 'add'), both[1]]), 'Agregar 2 y actualizar 1');
+  assert.equal(intake.describeChoice(both), 'Actualizar 2 precios');
+  assert.equal(intake.describeSaved([horno, ...both]), 'Se agregó un insumo al catálogo. Se actualizaron 2 precios.');
 });

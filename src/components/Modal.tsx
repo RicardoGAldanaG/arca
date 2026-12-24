@@ -13,26 +13,41 @@ interface ModalProps {
   footer?: ReactNode;
 }
 
+/** Las ventanas abiertas, de abajo hacia arriba: una puede pedir algo (un tipo de cambio) sin cerrar la anterior. */
+const stack: HTMLElement[] = [];
+
+/** Lo que queda detrás de la última ventana sale del teclado y del lector de pantalla. */
+function hideBehind() {
+  const layers = [document.getElementById('root'), ...stack];
+  layers.forEach((layer, i) => layer?.toggleAttribute('inert', i < layers.length - 1));
+}
+
 /** Ventana sobre la app: hoja desde abajo en el celular y centrada en pantallas grandes. Escape la cierra. */
 export function Modal({ icon: Icon, eyebrow, title, busy = false, onClose, children, footer }: ModalProps) {
   const panel = useRef<HTMLDivElement>(null);
   const titleId = useId();
 
-  // Lo de atrás queda fuera del teclado y del lector de pantalla; al cerrar, el foco vuelve a donde estaba.
+  // Al cerrar, el foco vuelve a donde estaba.
   useEffect(() => {
-    const app = document.getElementById('root');
+    const own = panel.current;
+    if (!own) return;
     const previous = document.activeElement as HTMLElement | null;
-    app?.setAttribute('inert', '');
-    panel.current?.focus();
+    stack.push(own);
+    hideBehind();
+    own.focus();
     return () => {
-      app?.removeAttribute('inert');
+      stack.splice(stack.indexOf(own), 1);
+      hideBehind();
       previous?.focus?.();
     };
   }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) onClose();
+      // La de encima puede cerrarse antes de que esta reciba la misma tecla: por eso queda marcada como atendida.
+      if (e.key !== 'Escape' || e.defaultPrevented || busy || stack.at(-1) !== panel.current) return;
+      e.preventDefault();
+      onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

@@ -19,6 +19,7 @@ import { BudgetEditor, type BudgetDialog } from './components/BudgetEditor';
 import { CatalogManager } from './components/CatalogManager';
 import { ConflictDialog } from './components/ConflictDialog';
 import { HistoricalMemory } from './components/HistoricalMemory';
+import { IntakeModal } from './components/IntakeModal';
 import { Portfolio } from './components/Portfolio';
 import { QuotePreview, type QuoteTab } from './components/QuotePreview';
 import { RatePrompt } from './components/RatePrompt';
@@ -126,7 +127,9 @@ export function App({ user = null, onLogout }: AppProps = {}) {
   const [preview, setPreview] = useState<{ budgetId: string; tab: QuoteTab; editCompany?: boolean } | null>(null);
   const [dialog, setDialog] = useState<{ budgetId: string; kind: BudgetDialog } | null>(null);
   const [itemToOpen, setItemToOpen] = useState<ItemRef | null>(null);
-  const [toast, setToast] = useState('');
+  /** Documento de la Memoria cuyos insumos se están revisando para el catálogo. */
+  const [intakeDoc, setIntakeDoc] = useState<{ id: string; title: string } | null>(null);
+  const [toast, setToast] = useState<{ text: string; toCatalog?: boolean } | null>(null);
   const [budgetQuery, setBudgetQuery] = useState('');
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     try {
@@ -150,10 +153,10 @@ export function App({ user = null, onLogout }: AppProps = {}) {
   const toggleTheme = () => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
 
   const toastTimer = useRef<number | undefined>(undefined);
-  const showToast = useCallback((msg: string) => {
+  const showToast = useCallback((text: string, toCatalog = false) => {
     window.clearTimeout(toastTimer.current);
-    setToast(msg);
-    toastTimer.current = window.setTimeout(() => setToast(''), Math.max(3000, msg.length * 70));
+    setToast({ text, toCatalog });
+    toastTimer.current = window.setTimeout(() => setToast(null), Math.max(toCatalog ? 8000 : 3000, text.length * 70));
   }, []);
 
   const { company, sampleCompany, updateCompany, refreshCompany } = useCompany(showToast);
@@ -431,32 +434,6 @@ export function App({ user = null, onLogout }: AppProps = {}) {
     await openNewBudget(draft, 'Presupuesto importado.');
   };
 
-  const handleExtractCatalogFromDoc = async (doc: ExtractedDoc): Promise<number> => {
-    const seen = new Set<string>();
-    let count = 0;
-    for (const it of doc.items) {
-      for (const comp of it.components || []) {
-        const key = `${comp.category}::${comp.name.toLowerCase()}::${comp.uom.toLowerCase()}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        await api.saveCatalogItem({
-          code: comp.code || `IMP-${count + 1}`,
-          name: comp.name,
-          category: comp.category,
-          domain: doc.domain || 'construction',
-          uom: comp.uom || 'unidad',
-          unitCost: comp.unitCost || 0,
-          currency: doc.currency,
-          supplier: doc.title,
-          notes: `Extraído de ${doc.filename}`,
-        });
-        count += 1;
-      }
-    }
-    setCatalog(await api.listCatalog());
-    return count;
-  };
-
   /** Null si para llevar el precio a los presupuestos falta un tipo de cambio y se dejó para después: no se guarda nada. */
   const saveCatalogItem = async (item: Partial<CatalogResource> & { syncBudgets?: boolean }) => {
     const { id } = item;
@@ -530,6 +507,19 @@ export function App({ user = null, onLogout }: AppProps = {}) {
         />
       ) : null}
 
+      {intakeDoc && (
+        <IntakeModal
+          doc={intakeDoc}
+          rates={rates}
+          onSaved={(items, message) => {
+            setCatalog(items);
+            setIntakeDoc(null);
+            showToast(message, true);
+          }}
+          onClose={() => setIntakeDoc(null)}
+        />
+      )}
+
       {rates.question && <RatePrompt key={rates.question.missing.join()} {...rates.question} />}
 
       {toast && (
@@ -537,7 +527,19 @@ export function App({ user = null, onLogout }: AppProps = {}) {
           role="status"
           className="no-print panel-dark fixed bottom-24 left-1/2 z-[60] w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-3xl px-5 py-3 text-center text-sm font-medium lg:bottom-6"
         >
-          {toast}
+          {toast.text}{' '}
+          {toast.toCatalog && (
+            <button
+              type="button"
+              onClick={() => {
+                setView('catalog');
+                setToast(null);
+              }}
+              className="ml-1 cursor-pointer px-1 py-1 font-semibold text-sky-300 hover:underline"
+            >
+              Ver catálogo
+            </button>
+          )}
         </div>
       )}
     </>
@@ -715,7 +717,8 @@ export function App({ user = null, onLogout }: AppProps = {}) {
             rates={rates}
             onImportAsBudget={handleImportDocAsBudget}
             onInsertMatchIntoBudget={handleInsertMemoryMatch}
-            onExtractCatalogFromDoc={handleExtractCatalogFromDoc}
+            catalog={catalog}
+            onReviewInputs={setIntakeDoc}
           />
         ) : view === 'catalog' ? (
           <CatalogManager
@@ -730,6 +733,7 @@ export function App({ user = null, onLogout }: AppProps = {}) {
               setCatalog(await api.listCatalog());
               return res.count;
             }}
+            onOpenMemory={() => setView('memory')}
           />
         ) : view === 'templates' ? (
           <TemplatesManager

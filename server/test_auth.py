@@ -219,6 +219,7 @@ class GoogleLoginTests(unittest.TestCase):
                 ("PUT", "/api/budgets/cualquiera", {"title": "No"}),
                 ("DELETE", "/api/budgets/cualquiera", None),
                 ("POST", "/api/catalog", {"name": "No"}),
+                ("POST", "/api/catalog/batch", {"items": [{"name": "No", "unitCost": 1, "currency": "MXN"}]}),
                 ("POST", "/api/users", {"email": "nueva@example.com", "role": "user"}),
                 ("DELETE", "/api/users/ana%40example.com", None),
             ]:

@@ -241,6 +241,8 @@ export interface ExtractedItem {
   uom: string;
   quantity: number;
   unitCost: number;
+  /** El documento no trae costo: se supuso a partir del precio. */
+  costEstimated?: boolean;
   unitPrice: number;
   netUnitPrice?: number | null;
   lineTotal: number;

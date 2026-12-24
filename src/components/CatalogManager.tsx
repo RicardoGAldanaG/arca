@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Download, Plus, RefreshCw, Search, Trash2, Upload } from 'lucide-react';
 import { Notice } from './Modal';
+import { CATEGORIES, DOMAINS, DOMAIN_LABELS, ResourceFields } from './ResourceFields';
 import { currencyOf } from '../lib/currency';
 import { CATEGORY_META, CURRENCY_OPTIONS, formatMoney } from '../lib/pricing';
 import type { CatalogPending, CatalogResource, ComponentCategory, DomainType } from '../types/budget';
@@ -14,17 +15,9 @@ interface CatalogManagerProps {
   onDelete: (id: string) => Promise<void>;
   /** `currency` es la de los renglones que no la dicen. */
   onImportCsv: (csv: string, currency: string) => Promise<number>;
+  /** Abre la Memoria, donde se revisan los insumos de cada documento. */
+  onOpenMemory: () => void;
 }
-
-const CATEGORIES: ComponentCategory[] = ['material', 'labor', 'equipment', 'subcontract'];
-const DOMAINS: DomainType[] = ['construction', 'manufacturing', 'services', 'general'];
-
-const DOMAIN_LABELS: Record<DomainType, string> = {
-  construction: 'Construcción',
-  manufacturing: 'Manufactura',
-  services: 'Servicios',
-  general: 'General',
-};
 
 const messageOf = (err: unknown) => (err instanceof Error && err.message ? err.message : 'No se pudo completar.');
 
@@ -33,6 +26,7 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({
   onSave,
   onDelete,
   onImportCsv,
+  onOpenMemory,
 }) => {
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState<'all' | ComponentCategory>('all');
@@ -129,10 +123,15 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+        <div className="min-w-0 flex-1 basis-96">
           <h1 className="page-title">Catálogo de Insumos y Recursos</h1>
           <p className="text-sm text-slate-500">
-            Base centralizada de materiales, tarifas de mano de obra, equipos y subcontratos. Al actualizar un precio puedes propagarlo a los APU vinculados.
+            Base centralizada de materiales, tarifas de mano de obra, equipos y subcontratos. Al actualizar un precio puedes propagarlo a los APU vinculados.{' '}
+            Para agregar los de una cotización,{' '}
+            <button type="button" onClick={onOpenMemory} className="cursor-pointer font-semibold text-sky-700 hover:underline">
+              revísalos desde la Memoria
+            </button>
+            .
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -231,113 +230,7 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({
           <div className="text-sm font-bold text-slate-900">
             {editing.id ? 'Editar Insumo del Catálogo' : 'Agregar Insumo al Catálogo'}
           </div>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-6">
-            <div>
-              <label className="label">Código</label>
-              <input
-                type="text"
-                value={editing.code || ''}
-                onChange={(e) => setEditing({ ...editing, code: e.target.value })}
-                className="field w-full num"
-                placeholder="MAT-101"
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <label className="label">Nombre del Insumo *</label>
-              <input
-                required
-                type="text"
-                value={editing.name || ''}
-                onChange={(e) => setEditing({ ...editing, name: e.target.value })}
-                className="field w-full"
-              />
-            </div>
-            <div>
-              <label className="label">Categoría</label>
-              <select
-                value={editing.category || 'material'}
-                onChange={(e) =>
-                  setEditing({ ...editing, category: e.target.value as ComponentCategory })
-                }
-                className="field w-full"
-              >
-                {CATEGORIES.map((c) => (
-                  <option key={c} value={c}>
-                    {CATEGORY_META[c].label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="label">Unidad (UM)</label>
-              <input
-                type="text"
-                value={editing.uom || 'unidad'}
-                onChange={(e) => setEditing({ ...editing, uom: e.target.value })}
-                className="field w-full"
-              />
-            </div>
-            <div>
-              <label className="label">Costo Unitario</label>
-              <input
-                type="number"
-                step="any"
-                min="0"
-                value={editing.unitCost ?? 0}
-                onChange={(e) =>
-                  setEditing({ ...editing, unitCost: parseFloat(e.target.value) || 0 })
-                }
-                className="field w-full num"
-              />
-            </div>
-            <div>
-              <label className="label" htmlFor="insumo-moneda">Moneda</label>
-              <select
-                id="insumo-moneda"
-                value={currencyOf(editing)}
-                onChange={(e) => setEditing({ ...editing, currency: e.target.value })}
-                className="field w-full"
-              >
-                {CURRENCY_OPTIONS.map((c) => (
-                  <option key={c.code} value={c.code}>
-                    {c.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="label">Sector</label>
-              <select
-                value={editing.domain || 'general'}
-                onChange={(e) => setEditing({ ...editing, domain: e.target.value as DomainType })}
-                className="field w-full"
-              >
-                {DOMAINS.map((d) => (
-                  <option key={d} value={d}>
-                    {DOMAIN_LABELS[d]}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="sm:col-span-2">
-              <label className="label">Proveedor / Fuente</label>
-              <input
-                type="text"
-                value={editing.supplier || ''}
-                onChange={(e) => setEditing({ ...editing, supplier: e.target.value })}
-                className="field w-full"
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <label className="label">Notas</label>
-              <input
-                type="text"
-                value={editing.notes || ''}
-                onChange={(e) => setEditing({ ...editing, notes: e.target.value })}
-                className="field w-full"
-              />
-            </div>
-          </div>
+          <ResourceFields value={editing} onChange={(change) => setEditing({ ...editing, ...change })} />
 
           {error && <Notice tone="error">{error}</Notice>}
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -503,7 +396,11 @@ export const CatalogManager: React.FC<CatalogManagerProps> = ({
                   <td className="px-4 py-2.5 num text-slate-500">{res.code}</td>
                   <td className="px-4 py-2.5">
                     <div className="font-semibold text-slate-900">{res.name}</div>
-                    {res.notes && <div className="text-[11px] text-slate-500">{res.notes}</div>}
+                    {res.notes && (
+                      <div className="line-clamp-2 text-[11px] text-slate-500" title={res.notes}>
+                        {res.notes}
+                      </div>
+                    )}
                   </td>
                   <td className="px-4 py-2.5 text-slate-600">{DOMAIN_LABELS[res.domain] || res.domain}</td>
                   <td className="px-4 py-2.5 text-slate-700">{res.uom}</td>

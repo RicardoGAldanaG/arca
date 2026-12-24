@@ -27,6 +27,7 @@ import db
 import fx
 import gemini
 import ingest
+import intake
 import rag
 import revisions
 import shares
@@ -645,6 +646,14 @@ class BudgetHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path.startswith("/api/memory/docs/") and path.endswith("/inputs"):
+            doc = db.get_historical_doc(path.split("/")[4])
+            if doc:
+                self._send_json(HTTPStatus.OK, intake.review(doc, db.list_catalog(), fx.load()["rates"]))
+            else:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Ese documento ya no está en la Memoria."})
+            return
+
         if path == "/api/memory/search":
             asked = {key: query.get(key, [""])[0] for key in ("q", "uom", "limit", "currency")}
             self._send_json(HTTPStatus.OK, _search_memory(
@@ -753,8 +762,20 @@ class BudgetHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
-            imported = [db.save_catalog_item(row) for row in rows]
+            imported = db.save_catalog_items(rows)
             self._send_json(HTTPStatus.OK, {"imported": imported, "count": len(imported)})
+            return
+
+        if path == "/api/catalog/batch":
+            try:
+                db.save_catalog_items(intake.prepare(body.get("items")))
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except LookupError as gone:
+                error = f"No se guardó nada: alguien eliminó «{gone.args[0]}» del catálogo. Vuelve a abrir la revisión."
+                self._send_json(HTTPStatus.CONFLICT, {"error": error})
+            else:
+                self._send_json(HTTPStatus.OK, {"items": db.list_catalog()})
             return
 
         if path == "/api/templates":

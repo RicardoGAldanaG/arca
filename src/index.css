@@ -381,12 +381,14 @@
   html.dark .text-sky-700 { color: #7dd3fc; }
   html.dark .border-sky-200 { border-color: rgb(56 189 248 / 0.3); }
   html.dark .bg-emerald-50 { background-color: rgb(16 185 129 / 0.16); }
+  html.dark .text-emerald-800,
   html.dark .text-emerald-700,
   html.dark .text-emerald-600 { color: #6ee7b7; }
   html.dark .border-emerald-200 { border-color: rgb(16 185 129 / 0.3); }
   html.dark .bg-amber-50 { background-color: rgb(245 158 11 / 0.16); }
   html.dark .border-amber-200 { border-color: rgb(245 158 11 / 0.3); }
   html.dark .text-amber-700,
+  html.dark .text-amber-800,
   html.dark .text-amber-900 { color: #fcd34d; }
   html.dark .bg-violet-50 { background-color: rgb(139 92 246 / 0.16); }
   html.dark .text-violet-700 { color: #c4b5fd; }

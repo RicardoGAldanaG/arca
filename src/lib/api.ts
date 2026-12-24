@@ -14,6 +14,7 @@ import type {
 } from '../types/budget';
 import type { AuditResult, OpinionResponse } from '../types/audit';
 import type { AccessEntry, AuthConfig, AuthUser, UserRole } from '../types/auth';
+import type { Intake } from '../types/intake';
 import type { ClientQuote, FxRates, QuoteShare, Revision, RevisionDetail, ShareDays } from '../types/revisions';
 import type { TakeoffConfig, TakeoffRequest, TakeoffResult } from '../types/takeoff';
 
@@ -351,6 +352,12 @@ export const api = {
     });
   },
 
+  /** Guarda varios juntos, todos o ninguno, y devuelve el catálogo como quedó. Los que traen id actualizan ese insumo. */
+  async saveCatalogItems(items: Partial<CatalogResource>[]): Promise<CatalogResource[]> {
+    const data = await request<{ items: CatalogResource[] }>('/catalog/batch', { method: 'POST', body: JSON.stringify({ items }) });
+    return data.items;
+  },
+
   async deleteCatalogItem(id: string): Promise<void> {
     await request(`/catalog/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
@@ -427,6 +434,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(doc),
     });
+  },
+
+  /** Los insumos con precio de un documento, comparados con el catálogo. */
+  async docInputs(id: string): Promise<Intake> {
+    return request<Intake>(`/memory/docs/${encodeURIComponent(id)}/inputs`);
   },
 
   async deleteMemoryDoc(id: string): Promise<void> {

@@ -27,14 +27,21 @@ export function costsFrom(ref: PricedReference, currency: string, fx: FxRates): 
 
 const BLANK = { quantity: 1, simpleUnitCost: 0, overrideRates: false };
 
+/** Un importe dentro de un texto: «Precio de lista $1,200», «US$980», «350 MXN». */
+const AMOUNT = /\$\s*\d|\b(?:US|USD|MXN|EUR)\s*\$?\s*\d|\d\s*(?:MXN|USD|EUR|pesos|d[oó]lares)\b/i;
+
 export function itemFromMatch(match: MemoryMatch, currency: string, fx: FxRates): LineItem {
+  const text = match.description || '';
+  // La descripción la ve el cliente. En el catálogo son notas internas, y la de un documento puede traer lo que cobra el
+  // proveedor: las dos se quedan en la nota interna.
+  const internal = match.sourceKind === 'catalog' || (match.sourceKind === 'historical' && AMOUNT.test(text));
   return {
     ...BLANK,
     id: uid('item'),
     code: match.code || `HIS-${Math.floor(100 + Math.random() * 899)}`,
     name: match.name,
-    description: match.description || '',
-    internalNote: `Referencia: ${match.sourceLabel}`,
+    description: internal ? '' : text,
+    internalNote: [`Referencia: ${match.sourceLabel}`, internal && text].filter(Boolean).join(' · '),
     uom: match.uom || 'unidad',
     itemType: 'simple',
     components: [],

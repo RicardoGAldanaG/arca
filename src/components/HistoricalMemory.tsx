@@ -6,6 +6,7 @@ import {
   FileSpreadsheet,
   FileText,
   Layers,
+  PackagePlus,
   Plus,
   Search,
   Sparkles,
@@ -20,6 +21,7 @@ import { CURRENCY_OPTIONS, formatMoney, formatQty } from '../lib/pricing';
 import type { Rates } from '../lib/useRates';
 import type {
   Budget,
+  CatalogResource,
   DomainType,
   ExtractedDoc,
   ExtractedItem,
@@ -33,7 +35,9 @@ interface HistoricalMemoryProps {
   rates: Rates;
   onImportAsBudget: (doc: ExtractedDoc) => Promise<void>;
   onInsertMatchIntoBudget: (match: MemoryMatch) => void;
-  onExtractCatalogFromDoc: (doc: ExtractedDoc) => Promise<number>;
+  catalog: CatalogResource[];
+  /** Compara los insumos del documento con el catálogo para agregar los que falten. */
+  onReviewInputs: (doc: { id: string; title: string }) => void;
 }
 
 const DOMAIN_LABELS: Record<DomainType, string> = {
@@ -49,6 +53,9 @@ const SOURCE_BADGE: Record<MemoryMatch['sourceKind'], { label: string; cls: stri
   template: { label: 'Plantilla APU', cls: 'bg-emerald-50 text-emerald-700' },
   catalog: { label: 'Catálogo', cls: 'bg-amber-50 text-amber-700' },
 };
+
+const hasPrices = (doc: ExtractedDoc) =>
+  doc.items.some((it) => it.unitCost > 0 || it.unitPrice > 0 || it.components?.some((c) => c.unitCost > 0));
 
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -68,7 +75,8 @@ export const HistoricalMemory: React.FC<HistoricalMemoryProps> = ({
   rates,
   onImportAsBudget,
   onInsertMatchIntoBudget,
-  onExtractCatalogFromDoc,
+  catalog,
+  onReviewInputs,
 }) => {
   const [docs, setDocs] = useState<HistoricalDoc[]>([]);
   const [geminiConfigured, setGeminiConfigured] = useState(false);
@@ -114,8 +122,8 @@ export const HistoricalMemory: React.FC<HistoricalMemoryProps> = ({
       runSearch(query);
     }, 180);
     return () => clearTimeout(timer);
-    // Con otro tipo de cambio el rango de precios es otro.
-  }, [query, runSearch, fx]);
+    // Con otro tipo de cambio el rango de precios es otro, y el catálogo también sale en la búsqueda.
+  }, [query, runSearch, fx, catalog]);
 
   const notify = (msg: string) => {
     setStatusMsg(msg);
@@ -145,6 +153,7 @@ export const HistoricalMemory: React.FC<HistoricalMemoryProps> = ({
       if (patch.quantity !== undefined || patch.unitPrice !== undefined) {
         merged.lineTotal = Number((merged.quantity * merged.unitPrice).toFixed(2));
       }
+      if (patch.unitCost !== undefined) merged.costEstimated = false;
       return merged;
     });
     setStaged({
@@ -158,7 +167,7 @@ export const HistoricalMemory: React.FC<HistoricalMemoryProps> = ({
     if (!staged) return;
     setSavingDoc(true);
     try {
-      await api.saveMemoryDoc(staged);
+      const { id } = await api.saveMemoryDoc(staged);
       if (andCreateBudget) {
         await onImportAsBudget(staged);
       }
@@ -170,6 +179,7 @@ export const HistoricalMemory: React.FC<HistoricalMemoryProps> = ({
           ? `"${title}" guardado en memoria RAG e importado como presupuesto editable.`
           : `"${title}" guardado en la memoria histórica RAG.`
       );
+      if (hasPrices(staged)) onReviewInputs({ id, title });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Error al guardar en memoria');
     } finally {
@@ -198,10 +208,6 @@ export const HistoricalMemory: React.FC<HistoricalMemoryProps> = ({
       ],
     });
   };
-
-  const apuComponentCount = staged
-    ? staged.items.reduce((acc, it) => acc + (it.components?.length || 0), 0)
-    : 0;
 
   return (
     <div className="space-y-6">
@@ -458,18 +464,10 @@ export const HistoricalMemory: React.FC<HistoricalMemoryProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center justify-end gap-2">
-              {apuComponentCount > 0 && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const count = await onExtractCatalogFromDoc(staged);
-                    notify(`Se agregaron ${count} insumos APU al Catálogo.`);
-                  }}
-                  className="btn btn-soft btn-sm"
-                >
-                  <Layers className="h-3.5 w-3.5 text-sky-600" />
-                  Enviar {apuComponentCount} insumos al Catálogo
-                </button>
+              {hasPrices(staged) && (
+                <p className="mr-auto text-xs text-slate-600">
+                  Al guardar revisas sus insumos y eliges cuáles entran a tu catálogo.
+                </p>
               )}
               <button
                 type="button"
@@ -573,10 +571,13 @@ export const HistoricalMemory: React.FC<HistoricalMemoryProps> = ({
           </div>
         </div>
 
-        {/* Documentos indexados */}
-        <div className="card p-6 xl:col-span-4">
+        {/* Documentos indexados: en el celular van antes que el buscador, que ocupa varias pantallas */}
+        <div className="card order-first p-6 xl:order-none xl:col-span-4">
           <h2 className="text-lg font-bold text-slate-900">Documentos indexados</h2>
-          <p className="mt-0.5 text-xs text-slate-500">{docs.length} archivos guardados en memoria</p>
+          <p className="mt-0.5 text-xs text-slate-500">
+            {docs.length} archivos guardados en memoria
+            {docs.length > 0 && '. Revisa los insumos de cada uno para que entren a tu catálogo.'}
+          </p>
 
           <div className="mt-4 space-y-3">
             {docs.map((d) => (
@@ -616,6 +617,10 @@ export const HistoricalMemory: React.FC<HistoricalMemoryProps> = ({
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
+                <button type="button" onClick={() => onReviewInputs(d)} className="btn btn-soft btn-sm mt-3 w-full">
+                  <PackagePlus className="h-3.5 w-3.5 text-sky-600" />
+                  Revisar insumos
+                </button>
               </div>
             ))}
             {docs.length === 0 && (
