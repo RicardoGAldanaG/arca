@@ -672,13 +672,17 @@ class BudgetHandler(BaseHTTPRequestHandler):
             return False
         rel = path.lstrip("/") or "index.html"
         target = (DIST_DIR / rel).resolve()
-        if target.is_file() and target.is_relative_to(DIST_DIR.resolve()):
+        root = DIST_DIR.resolve()
+        if target.is_file() and target.is_relative_to(root):
             ctype, _ = mimetypes.guess_type(str(target))
-            self._send_bytes(HTTPStatus.OK, ctype or "application/octet-stream", target.read_bytes())
+            # Lo de assets/ lleva una huella en el nombre: si cambia, cambia de nombre, así que el navegador puede guardarlo.
+            keep = target.is_relative_to(root / "assets")
+            headers = {"Cache-Control": "public, max-age=31536000, immutable" if keep else "no-cache"}
+            self._send_bytes(HTTPStatus.OK, ctype or "application/octet-stream", target.read_bytes(), headers=headers)
             return True
         index_file = DIST_DIR / "index.html"
         if index_file.is_file():
-            html, headers = index_file.read_bytes(), None
+            html, headers = index_file.read_bytes(), {"Cache-Control": "no-cache"}
             if path.startswith("/c/"):
                 # La cotización de un cliente no se indexa en buscadores ni se filtra su enlace al salir de la página,
                 # y al pegar el enlace en un chat la vista previa dice «Cotización», no la publicidad de ARCA.

@@ -3,10 +3,12 @@
 import http.client
 import json
 import sys
+import tempfile
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 SERVER_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SERVER_DIR))
@@ -154,6 +156,55 @@ class ApiIntegrationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StaticFilesTests(unittest.TestCase):
+    """Qué puede guardar el navegador de la interfaz compilada."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.folder = tempfile.TemporaryDirectory()
+        dist = Path(cls.folder.name) / "dist"
+        (dist / "assets").mkdir(parents=True)
+        (dist / "index.html").write_text("<title>ARCA</title>", encoding="utf-8")
+        (dist / "assets" / "oficina-Ab12Cd34.webp").write_bytes(b"RIFF0000WEBP")
+        cls.patch = mock.patch.object(server_app, "DIST_DIR", dist)
+        cls.patch.start()
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server_app.BudgetHandler)
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        cls.patch.stop()
+        cls.folder.cleanup()
+
+    def _get(self, path: str):
+        conn = http.client.HTTPConnection("127.0.0.1", self.httpd.server_address[1], timeout=5)
+        try:
+            conn.request("GET", path)
+            resp = conn.getresponse()
+            return resp.getheader("Content-Type"), resp.getheader("Cache-Control"), resp.read()
+        finally:
+            conn.close()
+
+    def test_photo_is_kept_by_the_browser(self) -> None:
+        ctype, cache, body = self._get("/assets/oficina-Ab12Cd34.webp")
+        self.assertEqual(ctype, "image/webp")
+        self.assertEqual(cache, "public, max-age=31536000, immutable")
+        self.assertEqual(body, b"RIFF0000WEBP")
+
+    def test_page_is_always_checked_again(self) -> None:
+        # Si se guardara, al publicar una versión nueva el navegador seguiría pidiendo los archivos de la anterior.
+        for path in ("/", "/index.html", "/una-ruta-de-la-app", "/assets/de-otra-version-Zz98Yy76.js"):
+            ctype, cache, body = self._get(path)
+            self.assertIn("text/html", ctype, path)
+            self.assertEqual(cache, "no-cache", path)
+            self.assertIn(b"<title>ARCA</title>", body, path)
+
+    def test_client_quote_is_never_stored(self) -> None:
+        self.assertEqual(self._get("/c/un-enlace")[1], "no-store")
 
 
 class AuthTests(unittest.TestCase):

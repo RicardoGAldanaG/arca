@@ -72,10 +72,25 @@ function GoogleLogo() {
   );
 }
 
-export function GoogleButton({ access, className = '' }: { access: GoogleAccess; className?: string }) {
+interface GoogleButtonProps {
+  access: GoogleAccess;
+  /** Botón azul de la portada. El logotipo va sobre blanco porque Google no permite ponerlo sobre color. */
+  solid?: boolean;
+  className?: string;
+}
+
+export function GoogleButton({ access, solid = false, className = '' }: GoogleButtonProps) {
+  const look = solid ? 'btn-sky rounded-xl pr-6 pl-2.5 text-[15px] gap-3' : 'btn-soft text-sm';
+  const logo = solid ? (
+    <span className="grid h-8 w-8 place-items-center rounded-lg bg-[#fff]">
+      <GoogleLogo />
+    </span>
+  ) : (
+    <GoogleLogo />
+  );
   return (
-    <button type="button" onClick={access.signIn} disabled={access.busy} className={`btn btn-soft h-12 text-sm ${className}`}>
-      {access.busy ? <Loader2 className="h-5 w-5 animate-spin" /> : <GoogleLogo />}
+    <button type="button" onClick={access.signIn} disabled={access.busy} className={`btn h-12 ${look} ${className}`}>
+      {access.busy ? <Loader2 className={`h-5 w-5 animate-spin ${solid ? 'mx-1.5' : ''}`} /> : logo}
       {access.busy ? 'Abriendo Google…' : 'Entrar con Google'}
     </button>
   );

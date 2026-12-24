@@ -1,11 +1,19 @@
 import { useState, type ReactNode } from 'react';
-import { Check, ChevronDown, CircleAlert, Link2, ShieldCheck, TriangleAlert } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, CircleAlert, Link2, LogIn, ShieldCheck, TriangleAlert } from 'lucide-react';
 import { ArcaMark, ArcaWordmark } from './ArcaMark';
 import { AccessMessage, GoogleButton, useGoogleAccess, type AccessProps } from './GoogleAccess';
-import { CATEGORY_META, computeLineItem, formatMoney, formatQty } from '../lib/pricing';
+import { CATEGORY_META, CURRENCY_OPTIONS, computeLineItem, formatMoney, formatQty } from '../lib/pricing';
 import type { LineItem } from '../types/budget';
+import officeLarge from '../assets/portada/oficina-1200.webp';
+import officeSmall from '../assets/portada/oficina-640.webp';
+import siteLarge from '../assets/portada/obra-1200.webp';
+import siteSmall from '../assets/portada/obra-640.webp';
+import workshopLarge from '../assets/portada/taller-1200.webp';
+import workshopSmall from '../assets/portada/taller-640.webp';
+import plansLarge from '../assets/portada/planos-1200.webp';
+import plansSmall from '../assets/portada/planos-640.webp';
 
-/** El muro que acompaña toda la página. Cifras inventadas: la página lo dice donde aparecen. */
+/** El muro del ejemplo. Cifras inventadas: la página lo dice donde aparecen. */
 const WALL: LineItem = {
   id: 'muro',
   code: 'MUR-01',
@@ -25,6 +33,55 @@ const CONTINGENCY_PCT = 3;
 
 const mxn = (value: number) => formatMoney(value, 'MXN');
 const cents = (value: number) => Math.round(value * 100) / 100;
+
+const WIDE = 'mx-auto max-w-7xl px-4 sm:px-6 lg:px-8';
+/** Franja blanca entre líneas finas, para separar secciones sin cajas. */
+const BAND = 'border-y border-slate-200 bg-[#fff] dark:bg-white/[0.02]';
+
+/** Los mismos enlaces arriba y al pie. */
+const LINKS = [
+  { href: '#como', name: 'Cómo se trabaja' },
+  { href: '#sectores', name: 'Sectores' },
+  { href: '#diario', name: 'Todos los días' },
+  { href: '#preguntas', name: 'Preguntas' },
+];
+
+/** Así abre cada sección: etiqueta corta, título y, si hace falta, una línea de contexto. */
+function SectionTitle({ label, title, text }: { label: string; title: string; text?: string }) {
+  return (
+    <div>
+      <p className="text-sm font-medium text-sky-700">{label}</p>
+      <h2 className="mt-2 text-3xl font-semibold tracking-tight text-balance text-slate-900 sm:text-4xl">{title}</h2>
+      {text && <p className="mt-3 max-w-2xl text-lg text-pretty text-slate-600">{text}</p>}
+    </div>
+  );
+}
+
+interface Picture {
+  large: string;
+  small: string;
+  alt: string;
+}
+
+/** Foto en dos tamaños: el navegador baja el que su pantalla necesita. */
+function Photo({ picture, sizes, first = false }: { picture: Picture; sizes: string; first?: boolean }) {
+  return (
+    <img
+      src={picture.large}
+      srcSet={`${picture.small} 640w, ${picture.large} 1200w`}
+      sizes={sizes}
+      width={1200}
+      height={896}
+      alt={picture.alt}
+      loading={first ? 'eager' : 'lazy'}
+      fetchPriority={first ? 'high' : 'auto'}
+      decoding="async"
+      className="h-full w-full object-cover"
+    />
+  );
+}
+
+const PHOTO_FRAME = 'overflow-hidden rounded-2xl bg-slate-100 shadow-e2 ring-1 ring-slate-900/10 dark:ring-white/10';
 
 function Slider({ label, value, max, onChange }: { label: string; value: number; max: number; onChange: (value: number) => void }) {
   return (
@@ -65,11 +122,11 @@ function Plan() {
   );
 }
 
-function Step({ number, title, text, children }: { number: number; title: string; text: string; children: ReactNode }) {
+function Step({ number, title, text, children }: { number: string; title: string; text: string; children: ReactNode }) {
   return (
-    <li className="card flex flex-col p-6 sm:p-8">
-      <h3 className="flex items-baseline gap-3 text-xl font-bold tracking-tight text-slate-900">
-        <span className="text-sky-700">{number}</span>
+    <li className="card flex flex-col rounded-2xl p-6 sm:p-8">
+      <h3 className="flex items-baseline gap-3 text-xl font-semibold tracking-tight text-slate-900">
+        <span className="num text-sky-700">{number}</span>
         {title}
       </h3>
       <p className="mt-2 max-w-prose text-[15px] leading-relaxed text-slate-600">{text}</p>
@@ -88,22 +145,29 @@ function Row({ children, value }: { children: ReactNode; value?: string }) {
   );
 }
 
+const FACTS = [
+  { title: 'Excel en 3 hojas', text: 'Cotización, desglose de cada precio y explosión de insumos.' },
+  { title: `${CURRENCY_OPTIONS.length} monedas`, text: 'Pesos, dólares, euros y más, con los tipos de cambio que tú captures.' },
+  { title: 'Revisiones', text: 'Congela la versión que mandaste, compárala partida por partida o regresa a ella.' },
+  { title: 'Enlace para tu cliente', text: 'Vence en 7, 30 o 90 días y no enseña tus costos ni tu margen.' },
+];
+
 const EVERYDAY = [
+  {
+    title: 'Un catálogo que crece con tus documentos',
+    text: 'Sube una cotización anterior en Excel, CSV o PDF. ARCA compara sus insumos con los de tu catálogo y tú eliges cuáles entran.',
+  },
+  {
+    title: 'Plantillas para no empezar de cero',
+    text: 'Guarda el análisis de una partida y vuelve a usarlo en el siguiente presupuesto.',
+  },
   {
     title: 'Dos personas en el mismo presupuesto',
     text: 'Si alguien guardó mientras tú editabas, ARCA te avisa, te enseña las diferencias y tú eliges con cuál versión se quedan.',
   },
   {
-    title: 'Revisiones que no se pierden',
-    text: 'Congela la versión que mandaste. Después puedes compararla partida por partida con la actual, o regresar a ella.',
-  },
-  {
     title: 'Toda tu cartera en una moneda',
-    text: 'Suma lo cotizado en pesos, dólares o euros con los tipos de cambio que tú captures, y mira cuánto falta por responder.',
-  },
-  {
-    title: 'Excel cuando lo necesites',
-    text: 'Exporta el presupuesto completo con el análisis de cada partida. También lee cotizaciones anteriores en Excel, CSV o PDF.',
+    text: 'Suma lo cotizado en pesos, dólares o euros y mira cuánto falta por responder.',
   },
   {
     title: 'Conversor de unidades',
@@ -115,10 +179,28 @@ const EVERYDAY = [
   },
 ];
 
-const TRADES = [
-  { name: 'Construcción', text: 'Muros, pisos, pintura e instalaciones, por metro cuadrado, metro cúbico, metro o pieza.' },
-  { name: 'Manufactura', text: 'Muebles, herrería y piezas a la medida, con su material y sus horas de taller.' },
-  { name: 'Servicios', text: 'Diseño, consultoría y mantenimiento, por hora, por visita o por proyecto.' },
+const OFFICE: Picture = {
+  large: officeLarge,
+  small: officeSmall,
+  alt: 'Una persona mide sobre un plano en su escritorio, con la laptop abierta y muestras de concreto, metal y madera',
+};
+
+const TRADES: { name: string; text: string; picture: Picture }[] = [
+  {
+    name: 'Construcción',
+    text: 'Muros, pisos, pintura e instalaciones, por metro cuadrado, metro cúbico, metro o pieza.',
+    picture: { large: siteLarge, small: siteSmall, alt: 'Edificio de concreto y acero en plena obra' },
+  },
+  {
+    name: 'Manufactura',
+    text: 'Muebles, herrería y piezas a la medida, con su material y sus horas de taller.',
+    picture: { large: workshopLarge, small: workshopSmall, alt: 'Nave industrial con máquinas de control numérico y un brazo robótico' },
+  },
+  {
+    name: 'Servicios',
+    text: 'Diseño, consultoría y mantenimiento, por hora, por visita o por proyecto.',
+    picture: { large: plansLarge, small: plansSmall, alt: 'Planos enrollados, un calibrador digital y muestras de piedra y aluminio' },
+  },
 ];
 
 const QUESTIONS = [
@@ -170,19 +252,20 @@ export default function Landing({ firebase, onLoggedIn }: AccessProps) {
   ];
 
   return (
-    <div className="min-h-screen text-slate-900">
-      <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/80 backdrop-blur-lg dark:bg-slate-950/75">
-        <div className="mx-auto flex h-16 max-w-6xl items-center gap-6 px-4 sm:px-6">
+    <div className="min-h-screen bg-[#f8fafc] text-slate-900 dark:bg-transparent">
+      <header className="sticky top-0 z-20 border-b border-slate-200 bg-[#fff]/90 backdrop-blur-lg dark:bg-slate-950/75">
+        <div className={`${WIDE} flex h-16 items-center justify-between gap-6`}>
           <span className="flex items-center gap-2.5">
             <ArcaMark size={34} />
             <ArcaWordmark className="text-[22px] text-slate-900 dark:text-white" />
           </span>
-          <nav aria-label="Secciones" className="ml-auto hidden gap-6 text-sm font-medium text-slate-600 md:flex">
-            <a href="#como" className="hover:text-slate-900 dark:hover:text-white">Cómo se trabaja</a>
-            <a href="#diario" className="hover:text-slate-900 dark:hover:text-white">Todos los días</a>
-            <a href="#preguntas" className="hover:text-slate-900 dark:hover:text-white">Preguntas</a>
+          <nav aria-label="Secciones" className="hidden gap-7 text-sm font-medium text-slate-600 md:flex">
+            {LINKS.map((link) => (
+              <a key={link.href} href={link.href} className="py-2 hover:text-slate-900 dark:hover:text-white">{link.name}</a>
+            ))}
           </nav>
-          <button type="button" onClick={access.signIn} disabled={access.busy} className="btn btn-primary ml-auto md:ml-0">
+          <button type="button" onClick={access.signIn} disabled={access.busy} className="btn btn-primary rounded-xl">
+            <LogIn className="h-4 w-4" aria-hidden="true" />
             Entrar
           </button>
         </div>
@@ -190,87 +273,124 @@ export default function Landing({ firebase, onLoggedIn }: AccessProps) {
       </header>
 
       <main>
-        <section className="mx-auto grid max-w-6xl items-center gap-10 px-4 pt-12 pb-16 sm:px-6 lg:grid-cols-[1fr_1.05fr] lg:gap-14 lg:pt-20 lg:pb-24">
+        <section className={`${WIDE} grid items-center gap-10 pt-10 pb-10 sm:pt-14 lg:grid-cols-2 lg:gap-16 lg:pb-12`}>
           <div>
-            <h1 className="text-4xl leading-[1.08] font-bold tracking-tight text-balance text-slate-900 sm:text-5xl lg:text-6xl">
+            <p className="text-sm text-slate-600">Presupuestos · Precios unitarios · Cotizaciones</p>
+            <h1 className="mt-4 text-4xl leading-[1.1] font-semibold tracking-tight text-balance text-slate-900 sm:text-5xl xl:text-[3.5rem]">
               Cotiza sabiendo de dónde sale cada precio
             </h1>
             <p className="mt-6 max-w-xl text-lg leading-relaxed text-slate-600">
               ARCA arma el análisis de precio unitario de cada partida: materiales, mano de obra, equipo, indirectos y utilidad. Tú
               decides cuánto ganas y tu cliente recibe una cotización clara.
             </p>
-            <GoogleButton access={access} className="mt-8 px-7" />
-            <p className="mt-4 flex items-center gap-1.5 text-sm text-slate-600">
-              <ShieldCheck className="h-4 w-4 shrink-0" />
+            <div className="mt-8 flex flex-wrap items-center gap-x-6 gap-y-2">
+              <GoogleButton access={access} solid />
+              <a
+                href="#precio"
+                className="group inline-flex h-12 items-center gap-2 text-[15px] font-medium text-slate-800 hover:text-slate-950 dark:hover:text-white"
+              >
+                Ver cómo funciona
+                <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5 motion-reduce:transition-none" aria-hidden="true" />
+              </a>
+            </div>
+            <p className="mt-5 flex items-center gap-1.5 text-sm text-slate-600">
+              <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
               Entran las cuentas que tu administrador autorizó.
             </p>
           </div>
+          <div className={`${PHOTO_FRAME} aspect-[4/3] sm:aspect-[16/9] lg:aspect-[4/3]`}>
+            <Photo picture={OFFICE} sizes="(min-width: 1280px) 576px, (min-width: 1024px) 46vw, 94vw" first />
+          </div>
+        </section>
 
-          <div className="card p-5 sm:p-7">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <h2 className="text-lg font-bold tracking-tight text-slate-900">{WALL.name}</h2>
-                <p className="mt-0.5 text-sm text-slate-600">Qué lleva un metro cuadrado</p>
+        <section aria-label="Lo esencial" className={`${WIDE} pb-16 lg:pb-24`}>
+          <dl className="grid gap-px overflow-hidden rounded-2xl bg-[#e2e8f0] shadow-e1 ring-1 ring-[#e2e8f0] sm:grid-cols-2 lg:grid-cols-4 dark:bg-[#243247] dark:ring-[#243247]">
+            {FACTS.map((fact) => (
+              <div key={fact.title} className="bg-white p-6">
+                <dt className="text-lg font-semibold tracking-tight text-slate-900">{fact.title}</dt>
+                <dd className="mt-1.5 text-sm leading-relaxed text-slate-600">{fact.text}</dd>
               </div>
-              <span className="chip bg-amber-50 text-amber-900">Ejemplo</span>
-            </div>
-            <ul className="mt-4 divide-y divide-slate-100 border-y border-slate-100">
-              {wall.components.map((c) => (
-                <li key={c.id} className="flex items-baseline justify-between gap-4 py-2.5">
-                  <span className="min-w-0">
-                    <span className="flex items-baseline gap-2 text-sm font-medium text-slate-900">
-                      <span className={`h-2 w-2 shrink-0 -translate-y-px rounded-full ${CATEGORY_META[c.category].bar}`} aria-hidden="true" />
-                      {c.name}
-                    </span>
-                    <span className="block pl-4 text-xs text-slate-600">
-                      {CATEGORY_META[c.category].short} · {formatQty(c.quantity)} {c.uom} × {mxn(c.unitCost)}
-                      {c.wastePct > 0 && ` + ${c.wastePct}% de desperdicio`}
-                    </span>
-                  </span>
-                  <span className="num shrink-0 text-sm font-semibold text-slate-900">{mxn(c.totalCost)}</span>
-                </li>
-              ))}
-            </ul>
+            ))}
+          </dl>
+        </section>
 
-            <div className="mt-4 grid gap-x-6 gap-y-2 sm:grid-cols-3">
-              <Slider label="Desperdicio" value={waste} max={30} onChange={setWaste} />
-              <Slider label="Indirectos" value={overhead} max={30} onChange={setOverhead} />
-              <Slider label="Utilidad" value={profit} max={50} onChange={setProfit} />
-            </div>
-
-            <div className="panel-dark mt-4 p-5">
-              <p className="flex flex-wrap items-baseline justify-between gap-x-4">
-                <span className="text-sm text-slate-300">Precio por m²</span>
-                <span className="text-3xl font-bold tracking-tight sm:text-4xl" aria-live="polite">{mxn(unitPrice)}</span>
-              </p>
-              <div className="mt-4 flex h-2.5 gap-0.5 overflow-hidden rounded-full" aria-hidden="true">
-                {parts.map((p) => (
-                  <span key={p.label} className={p.color} style={{ width: `${(p.value / unitPrice) * 100}%` }} />
-                ))}
-              </div>
-              <dl className="mt-4 space-y-1.5 text-sm">
-                {parts.map((p) => (
-                  <div key={p.label} className="flex items-baseline justify-between gap-4">
-                    <dt className="flex items-baseline gap-2 text-slate-300">
-                      <span className={`h-2 w-2 shrink-0 -translate-y-px rounded-full ${p.color}`} aria-hidden="true" />
-                      {p.label}
-                    </dt>
-                    <dd className="num font-medium">{mxn(p.value)}</dd>
+        <section id="precio" className={`${BAND} scroll-mt-16`}>
+          <div className={`${WIDE} py-16 lg:py-24`}>
+            <SectionTitle
+              label="Precio unitario"
+              title="Mueve los números y mira el precio"
+              text="Cambia el desperdicio, los indirectos o la utilidad. El precio se calcula aquí igual que en la app."
+            />
+            <div className="card mt-10 grid overflow-hidden rounded-2xl lg:grid-cols-[1.45fr_1fr]">
+              <div className="p-5 sm:p-8">
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <h3 className="text-xl font-semibold tracking-tight text-slate-900">{WALL.name}</h3>
+                    <p className="mt-0.5 text-sm text-slate-600">Qué lleva un metro cuadrado</p>
                   </div>
-                ))}
-              </dl>
+                  <span className="chip bg-amber-50 text-xs text-amber-900">Ejemplo</span>
+                </div>
+                <ul className="mt-5 divide-y divide-slate-100 border-y border-slate-100">
+                  {wall.components.map((c) => (
+                    <li key={c.id} className="flex items-baseline justify-between gap-4 py-3">
+                      <span className="min-w-0">
+                        <span className="flex items-baseline gap-2 text-[15px] font-medium text-slate-900">
+                          <span className={`h-2 w-2 shrink-0 -translate-y-px rounded-full ${CATEGORY_META[c.category].bar}`} aria-hidden="true" />
+                          {c.name}
+                        </span>
+                        <span className="block pl-4 text-xs text-slate-600">
+                          {CATEGORY_META[c.category].short} · {formatQty(c.quantity)} {c.uom} × {mxn(c.unitCost)}
+                          {c.wastePct > 0 && ` + ${c.wastePct}% de desperdicio`}
+                        </span>
+                      </span>
+                      <span className="num shrink-0 text-[15px] font-semibold text-slate-900">{mxn(c.totalCost)}</span>
+                    </li>
+                  ))}
+                </ul>
+                <div className="mt-6 grid gap-x-8 gap-y-2 sm:grid-cols-3">
+                  <Slider label="Desperdicio" value={waste} max={30} onChange={setWaste} />
+                  <Slider label="Indirectos" value={overhead} max={30} onChange={setOverhead} />
+                  <Slider label="Utilidad" value={profit} max={50} onChange={setProfit} />
+                </div>
+              </div>
+
+              <div className="panel-dark flex flex-col justify-between gap-8 rounded-none p-6 sm:p-8">
+                <p>
+                  <span className="block text-sm text-slate-300">Precio por m²</span>
+                  <span className="num mt-1 block text-4xl font-semibold tracking-tight sm:text-5xl" aria-live="polite">{mxn(unitPrice)}</span>
+                </p>
+                <div>
+                  <div className="flex h-2.5 gap-0.5 overflow-hidden rounded-full" aria-hidden="true">
+                    {parts.map((p) => (
+                      <span key={p.label} className={p.color} style={{ width: `${(p.value / unitPrice) * 100}%` }} />
+                    ))}
+                  </div>
+                  <dl className="mt-5 space-y-2 text-sm">
+                    {parts.map((p) => (
+                      <div key={p.label} className="flex items-baseline justify-between gap-4">
+                        <dt className="flex items-baseline gap-2 text-slate-300">
+                          <span className={`h-2 w-2 shrink-0 -translate-y-px rounded-full ${p.color}`} aria-hidden="true" />
+                          {p.label}
+                        </dt>
+                        <dd className="num font-medium">{mxn(p.value)}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </div>
+              </div>
             </div>
           </div>
         </section>
 
-        <section id="como" className="mx-auto max-w-6xl scroll-mt-20 px-4 py-14 sm:px-6 lg:py-20">
-          <h2 className="text-3xl font-bold tracking-tight text-balance text-slate-900 sm:text-4xl">Un muro, del plano a la cotización</h2>
-          <p className="mt-3 max-w-2xl text-lg text-slate-600">
-            Así avanza una partida en ARCA. Las cifras y los nombres son de ejemplo, y el precio es el que dejaste arriba.
-          </p>
+        <section id="como" className={`${WIDE} scroll-mt-16 py-16 lg:py-24`}>
+          <SectionTitle
+            label="Cómo se trabaja"
+            title="Un muro, del plano a la cotización"
+            text="Así avanza una partida en ARCA. Las cifras y los nombres son de ejemplo, y el precio es el que dejaste arriba."
+          />
           <ol className="mt-10 grid gap-5 lg:grid-cols-2">
             <Step
-              number={1}
+              number="01"
               title="Mide"
               text="Sube el plano, una foto o el modelo 3D. ARCA propone las partidas con sus cantidades y tú eliges cuáles entran."
             >
@@ -291,7 +411,7 @@ export default function Landing({ firebase, onLoggedIn }: AccessProps) {
               </div>
             </Step>
             <Step
-              number={2}
+              number="02"
               title="Ponle precio"
               text="Toma los insumos de tu catálogo o parte de una plantilla. La Memoria te enseña a cuánto cobraste trabajos parecidos, con el mismo material y la misma unidad."
             >
@@ -300,11 +420,14 @@ export default function Landing({ firebase, onLoggedIn }: AccessProps) {
                 <ul className="mt-1 divide-y divide-slate-100">
                   <Row value="$598.00 / m²">Local comercial, marzo</Row>
                   <Row value="$631.50 / m²">Oficina en planta alta, agosto</Row>
+                  <Row value={`${mxn(unitPrice)} / m²`}>
+                    <span className="font-medium text-slate-900">Este presupuesto</span>
+                  </Row>
                 </ul>
               </div>
             </Step>
             <Step
-              number={3}
+              number="03"
               title="Revísalo"
               text="La auditoría marca lo que conviene corregir antes de mandar la cotización: partidas en cero, conceptos repetidos, precios viejos y trabajos por debajo de tu costo."
             >
@@ -320,7 +443,7 @@ export default function Landing({ firebase, onLoggedIn }: AccessProps) {
               </ul>
             </Step>
             <Step
-              number={4}
+              number="04"
               title="Mándalo"
               text="Tu cliente abre un enlace de solo lectura, o recibe el PDF. Ve lo que le cobras; tus costos y tu margen se quedan contigo."
             >
@@ -342,8 +465,25 @@ export default function Landing({ firebase, onLoggedIn }: AccessProps) {
           </ol>
         </section>
 
-        <section id="diario" className="mx-auto max-w-6xl scroll-mt-20 px-4 py-14 sm:px-6 lg:py-20">
-          <h2 className="text-3xl font-bold tracking-tight text-balance text-slate-900 sm:text-4xl">Para el trabajo de todos los días</h2>
+        <section id="sectores" className={`${BAND} scroll-mt-16`}>
+          <div className={`${WIDE} py-16 lg:py-24`}>
+            <SectionTitle label="Sectores" title="Sirve para obra, fabricación y servicios" />
+            <ul className="mt-10 grid gap-10 md:grid-cols-3 md:gap-6 lg:gap-8">
+              {TRADES.map((trade) => (
+                <li key={trade.name}>
+                  <div className={`${PHOTO_FRAME} aspect-[4/3]`}>
+                    <Photo picture={trade.picture} sizes="(min-width: 1280px) 384px, (min-width: 768px) 31vw, 94vw" />
+                  </div>
+                  <h3 className="mt-5 text-xl font-semibold tracking-tight text-slate-900">{trade.name}</h3>
+                  <p className="mt-1.5 text-[15px] leading-relaxed text-slate-600">{trade.text}</p>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+
+        <section id="diario" className={`${WIDE} scroll-mt-16 py-16 lg:py-24`}>
+          <SectionTitle label="Más herramientas" title="Para el trabajo de todos los días" />
           <dl className="mt-10 grid gap-x-10 gap-y-8 sm:grid-cols-2 lg:grid-cols-3">
             {EVERYDAY.map((f) => (
               <div key={f.title} className="border-t border-slate-300 pt-5">
@@ -352,44 +492,51 @@ export default function Landing({ firebase, onLoggedIn }: AccessProps) {
               </div>
             ))}
           </dl>
-          <div className="card mt-14 p-6 sm:p-8">
-            <h3 className="text-xl font-bold tracking-tight text-slate-900">Sirve para obra, fabricación y servicios</h3>
-            <dl className="mt-5 grid gap-6 sm:grid-cols-3 sm:gap-10">
-              {TRADES.map((t) => (
-                <div key={t.name}>
-                  <dt className="font-semibold text-slate-900">{t.name}</dt>
-                  <dd className="mt-1 text-[15px] leading-relaxed text-slate-600">{t.text}</dd>
-                </div>
+        </section>
+
+        <section id="preguntas" className={`${BAND} scroll-mt-16`}>
+          <div className={`${WIDE} grid gap-x-16 gap-y-8 py-16 lg:grid-cols-[1fr_1.7fr] lg:py-24`}>
+            <SectionTitle label="Preguntas frecuentes" title="Antes de empezar" />
+            <div className="divide-y divide-slate-200 border-y border-slate-200 dark:divide-slate-700/60">
+              {QUESTIONS.map((item) => (
+                <details key={item.q} className="group">
+                  <summary className="flex cursor-pointer list-none items-center justify-between gap-4 rounded-lg py-5 text-base font-semibold text-slate-900 [&::-webkit-details-marker]:hidden">
+                    {item.q}
+                    <ChevronDown className="h-5 w-5 shrink-0 text-slate-400 transition-transform group-open:rotate-180 motion-reduce:transition-none" aria-hidden="true" />
+                  </summary>
+                  <p className="max-w-prose pb-6 text-[15px] leading-relaxed text-slate-600">{item.a}</p>
+                </details>
               ))}
-            </dl>
+            </div>
           </div>
         </section>
 
-        <section id="preguntas" className="mx-auto max-w-3xl scroll-mt-20 px-4 py-14 sm:px-6 lg:py-20">
-          <h2 className="text-3xl font-bold tracking-tight text-slate-900 sm:text-4xl">Preguntas</h2>
-          <div className="card mt-8 divide-y divide-slate-100 px-5 sm:px-7">
-            {QUESTIONS.map((item) => (
-              <details key={item.q} className="group">
-                <summary className="flex cursor-pointer list-none items-center justify-between gap-4 rounded-lg py-4 text-base font-semibold text-slate-900 [&::-webkit-details-marker]:hidden">
-                  {item.q}
-                  <ChevronDown className="h-5 w-5 shrink-0 text-slate-400 transition-transform group-open:rotate-180 motion-reduce:transition-none" />
-                </summary>
-                <p className="pb-5 text-[15px] leading-relaxed text-slate-600">{item.a}</p>
-              </details>
-            ))}
-          </div>
-        </section>
-
-        <section className="mx-auto max-w-6xl px-4 pt-4 pb-16 sm:px-6 lg:pb-24">
-          <div className="panel-dark flex flex-col items-start gap-6 p-8 sm:p-12 md:flex-row md:items-center md:justify-between">
-            <h2 className="max-w-lg text-3xl font-bold tracking-tight text-balance sm:text-4xl">Haz tu próxima cotización en ARCA</h2>
-            <GoogleButton access={access} className="px-7" />
+        <section className="panel-dark rounded-none shadow-none">
+          <div className={`${WIDE} flex flex-col items-start gap-8 py-16 md:flex-row md:items-center md:justify-between lg:py-20`}>
+            <div>
+              <h2 className="text-3xl font-semibold tracking-tight text-balance sm:text-4xl">Haz tu próxima cotización en ARCA</h2>
+              <p className="mt-3 max-w-xl text-lg text-pretty text-slate-300">
+                Entra con Google y empieza en blanco, con una plantilla o desde un plano.
+              </p>
+            </div>
+            <GoogleButton access={access} solid />
           </div>
         </section>
       </main>
 
-      <footer className="border-t border-slate-200 px-4 py-8 text-center text-sm text-slate-600">
-        ARCA · Presupuestos, análisis de precios unitarios y cotizaciones
+      <footer className="bg-[#fff] text-sm text-slate-600 dark:bg-transparent">
+        <div className={`${WIDE} flex flex-col items-center gap-x-8 gap-y-3 py-8 md:flex-row md:justify-between`}>
+          <span className="flex items-center gap-2">
+            <ArcaMark size={28} />
+            <ArcaWordmark className="text-lg text-slate-900 dark:text-white" />
+          </span>
+          <nav aria-label="Secciones, al pie" className="flex flex-wrap justify-center gap-x-6">
+            {LINKS.map((link) => (
+              <a key={link.href} href={link.href} className="py-2.5 hover:text-slate-900 dark:hover:text-white">{link.name}</a>
+            ))}
+          </nav>
+          <p>© {new Date().getFullYear()} ARCA</p>
+        </div>
       </footer>
     </div>
   );
